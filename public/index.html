@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>NO LIMITS – City of Crime</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{overflow:hidden;background:#07080c;color:#eef;font:14px system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas#gl{position:fixed;inset:0;width:100%;height:100%;display:block}
+.hide{display:none!important}
+#menu{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:linear-gradient(105deg,#05060aee 30%,#05060a55);z-index:5;padding:16px;overflow:auto}
+.card{width:min(420px,100%);margin:auto}
+h1{font-size:clamp(38px,9vw,64px);line-height:.9;letter-spacing:-2px;font-style:italic}
+h1 span{display:block;font-size:.32em;letter-spacing:8px;color:#ffb347;margin-top:8px}
+input,button,select{font:inherit;color:inherit;border-radius:8px;border:1px solid #ffffff2a;background:#ffffff14;padding:11px 14px}
+input{width:100%;user-select:text;-webkit-user-select:text}
+button{cursor:pointer;font-weight:600}
+button:hover{background:#ffffff26}
+button.main{background:#ff8a2a;border-color:#ff8a2a;color:#150a00}
+.row{display:flex;gap:8px;margin-top:10px}.row>*{flex:1;min-width:0}
+#err{color:#ff7a7a;margin-top:10px;min-height:20px}
+small{color:#9aa3b5;line-height:1.5}
+.panel{background:#0b0e16cc;border:1px solid #ffffff1f;border-radius:12px;backdrop-filter:blur(8px)}
+#top{position:fixed;top:max(10px,env(safe-area-inset-top));left:10px;padding:8px 14px}
+#money{font-size:22px;font-weight:800;color:#7dff9b}
+#map{position:fixed;top:max(10px,env(safe-area-inset-top));right:10px;width:170px;height:170px;border-radius:50%;border:2px solid #ffffff40;background:#10141c}
+#job{position:fixed;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);padding:8px 16px;text-align:center;max-width:44vw}
+#chat{position:fixed;left:10px;bottom:120px;width:min(330px,60vw);pointer-events:none;text-shadow:0 1px 3px #000}
+#chat div{margin-top:3px}
+#chatin{position:fixed;left:10px;bottom:74px;width:min(330px,60vw);background:#000c}
+#bar{position:fixed;left:10px;bottom:max(10px,env(safe-area-inset-bottom));display:flex;gap:6px}
+#speed{position:fixed;right:16px;bottom:14px;text-align:right;font-size:34px;font-weight:800;text-shadow:0 2px 6px #000}
+#speed small{display:block;font-size:12px}
+#phone{position:fixed;right:10px;top:50%;transform:translateY(-50%);width:min(340px,calc(100vw - 20px));height:min(600px,calc(100vh - 20px));border-radius:28px;background:#0c0f18f5;border:6px solid #1c2030;z-index:4;display:flex;flex-direction:column;overflow:hidden}
+#tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:10px}
+#tabs button{padding:8px 2px;font-size:12px}
+#tabs .on{background:#ff8a2a;color:#150a00}
+#body{overflow:auto;padding:4px 12px 16px;flex:1;touch-action:pan-y}
+.item{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid #ffffff14}
+.item>div{flex:1}.item button{padding:7px 10px;font-size:12px}
+.sw{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px}.sw button{width:30px;height:30px;padding:0;border-radius:50%}
+.tag{position:fixed;transform:translate(-50%,-100%);pointer-events:none;font-weight:700;font-size:12px;text-shadow:0 0 4px #000,0 0 4px #000;white-space:nowrap}
+#touch{position:fixed;inset:0;pointer-events:none}
+#stick{position:absolute;left:26px;bottom:74px;width:130px;height:130px;border-radius:50%;background:#ffffff18;border:2px solid #ffffff40;pointer-events:auto}
+#knob{position:absolute;left:38px;top:38px;width:50px;height:50px;border-radius:50%;background:#ffffff88}
+.tb{position:absolute;right:18px;width:66px;height:66px;border-radius:50%;pointer-events:auto;background:#0b0e16aa}
+body.touch #chat{top:80px;bottom:auto}body.touch #speed{right:100px}
+@media(max-width:700px),(max-height:500px){#map{width:110px;height:110px}#job{top:auto;bottom:220px;max-width:70vw}#speed{font-size:24px}}
+</style></head><body>
+<canvas id="gl"></canvas>
+<div id="tags"></div>
+<div id="menu"><div class="card">
+  <h1>NO LIMITS<span>CITY OF CRIME</span></h1>
+  <div class="row"><input id="name" maxlength="18" placeholder="Dein Spielername"></div>
+  <div class="row"><button class="main" id="create">Privaten Raum erstellen</button></div>
+  <div class="row"><input id="code" inputmode="numeric" maxlength="6" placeholder="6-stelliger Code"><button id="join">Beitreten</button></div>
+  <div id="err">Verbinde …</div>
+  <small>PC: WASD, Maus ziehen = Kamera, Leertaste = Sprung/Handbremse, E = ein-/aussteigen, P = Handy, Enter = Chat, V = Voice.<br>Controller und Touch werden unterstützt.</small>
+</div></div>
+<div id="hud" class="hide">
+  <div id="top" class="panel"><div id="money"></div><div id="stats"></div></div>
+  <canvas id="map" width="340" height="340"></canvas>
+  <div id="job" class="panel hide"></div>
+  <div id="chat"></div>
+  <input id="chatin" class="hide" maxlength="160" placeholder="Nachricht … (Enter)">
+  <div id="bar"><button id="bPhone" class="panel">📱 Handy</button><button id="bChat" class="panel">💬</button><button id="bMic" class="panel">🎙️ aus</button></div>
+  <div id="speed"></div>
+  <div id="phone" class="hide"><div id="tabs"></div><div id="body"></div></div>
+  <div id="touch" class="hide"><div id="stick"><div id="knob"></div></div>
+    <button class="tb" id="tA" style="bottom:20px">⤴︎</button><button class="tb" id="tE" style="bottom:96px">🚗</button><button class="tb" id="tR" style="bottom:172px">🏃</button></div>
+</div>
+<script src="shared.js"></script><script src="engine.js"></script><script src="world.js"></script><script src="game.js"></script>
+</body></html>
