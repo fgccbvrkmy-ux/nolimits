@@ -88,34 +88,6 @@ const Render = (() => {
       g.fillStyle = '#e9e8e4'; g.fillRect(0, 0, 256, 256); noise(g, 256, 256, 1800, 0.05, 9);
       g.fillStyle = '#b9b7b0'; g.fillRect(0, 0, 256, 4); g.fillRect(0, 0, 4, 256); g.fillRect(0, 126, 256, 3); g.fillRect(126, 0, 3, 256);
     }, true),
-    street: (v) => GL.texture('street' + v, 512, 384, (g) => {
-      const r = seeded(31 + v * 101);
-      const sky = g.createLinearGradient(0, 0, 0, 260);
-      sky.addColorStop(0, '#77b7ee'); sky.addColorStop(1, '#dff0fb');
-      g.fillStyle = sky; g.fillRect(0, 0, 512, 384);
-      g.fillStyle = '#ffffffcc';
-      for (let i = 0; i < 4; i++) { const x = r() * 512, y = 20 + r() * 60; for (let j = 0; j < 5; j++) { g.beginPath(); g.arc(x + j * 16, y + r() * 8, 10 + r() * 14, 0, TAU); g.fill(); } }
-      for (let x = -20; x < 512;) {
-        const w = 90 + r() * 80, h = 110 + r() * 130, col = ['#c96f55', '#d9b38c', '#8fa3b8', '#e3d7c3', '#a9c1a0'][Math.floor(r() * 5)];
-        g.fillStyle = col; g.fillRect(x, 270 - h, w, h);
-        g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(x, 270 - h, w, 7);
-        for (let wy = 270 - h + 18; wy < 205; wy += 34) for (let wx = x + 12; wx < x + w - 24; wx += 30) { g.fillStyle = '#3d556e'; g.fillRect(wx, wy, 18, 22); g.fillStyle = 'rgba(255,255,255,.35)'; g.fillRect(wx + 2, wy + 2, 6, 18); }
-        const awn = ['#c0392b', '#2471a3', '#1e8449'][Math.floor(r() * 3)];
-        g.fillStyle = '#2b3440'; g.fillRect(x + 10, 228, w - 20, 42);
-        g.fillStyle = awn; g.fillRect(x + 6, 214, w - 12, 16);
-        x += w + 4;
-      }
-      g.fillStyle = '#b9b6ae'; g.fillRect(0, 270, 512, 40);
-      g.fillStyle = '#54565c'; g.fillRect(0, 310, 512, 74);
-      g.fillStyle = '#e8e4d0'; for (let x = 10; x < 512; x += 90) g.fillRect(x, 345, 46, 7);
-      const cx = 60 + r() * 300;
-      g.fillStyle = ['#d64541', '#2e86de', '#f1c40f'][v % 3]; rounded(g, cx, 300, 130, 34, 12); g.fill(); rounded(g, cx + 28, 280, 66, 30, 12); g.fill();
-      g.fillStyle = '#cfe6f5'; g.fillRect(cx + 34, 286, 26, 18); g.fillRect(cx + 64, 286, 24, 18);
-      g.fillStyle = '#1c1d22'; for (const w of [28, 100]) { g.beginPath(); g.arc(cx + w, 334, 14, 0, TAU); g.fill(); }
-      const tx = 380 + r() * 80;
-      g.fillStyle = '#6b4a2e'; g.fillRect(tx, 200, 9, 92);
-      for (let i = 0; i < 26; i++) { g.fillStyle = ['#3e8e41', '#4fa552', '#347a38'][i % 3]; g.beginPath(); g.arc(tx + 4 + (r() - 0.5) * 70, 185 + (r() - 0.5) * 60, 14 + r() * 10, 0, TAU); g.fill(); }
-    }),
     pegboard: () => GL.texture('pegboard', 128, 128, (g) => {
       g.fillStyle = '#e7e5de'; g.fillRect(0, 0, 128, 128);
       g.fillStyle = '#9d9a90'; for (let x = 8; x < 128; x += 16) for (let y = 8; y < 128; y += 16) { g.beginPath(); g.arc(x, y, 2.6, 0, TAU); g.fill(); }
@@ -135,14 +107,17 @@ const Render = (() => {
       g.font = font(34); g.fillText(n ? `× ${n}` : '', 128, 114);
     }),
     // Packaging, with one of the set's own creatures on the front.
-    pack: (id) => GL.texture('pack:' + id, 256, 384, (g) => {
+    pack: (id) => GL.texture('pack:' + id, 256, 384, (g) => paintPack(g, id)),
+    card: (key) => GL.texture('card:' + key, 180, 252, (g) => CardArt.face(g, Catalog.card(key), 180, 252)),
+  };
+  function paintPack(g, id) {
       const p = Catalog.PRODUCTS[id], set = id.startsWith('pack_') ? id.slice(5) : null;
       const bg = g.createLinearGradient(0, 0, 256, 384);
       bg.addColorStop(0, p.color); bg.addColorStop(0.55, '#2a2c5e'); bg.addColorStop(1, p.color);
       g.fillStyle = bg; g.fillRect(0, 0, 256, 384);
       g.fillStyle = 'rgba(255,255,255,.13)';
       for (let i = 0; i < 14; i++) { g.beginPath(); g.moveTo(128, 214); g.arc(128, 214, 320, i * TAU / 14, i * TAU / 14 + 0.2); g.fill(); }
-      const art = CardArt.art(Catalog.card(set ? `${set}-${set === 'star' ? 23 : 24}` : { sleeves: 'tide-12', deckbox: 'ember-20', playmat: 'star-22', plush: 'leaf-1' }[id] || 'ember-24'));
+      const art = CardArt.art(Catalog.card(set ? `${set}-${set === 'star' ? 23 : 24}` : { sleeves: 'tide-12', deckbox: 'ember-20', playmat: 'star-22', plush: 'ember-12' }[id] || 'ember-24'));
       g.save(); rounded(g, 26, 112, 204, 196, 18); g.clip(); g.drawImage(art, 26, 112, 204, 196); g.restore();
       g.strokeStyle = '#ffe28a'; g.lineWidth = 5; rounded(g, 26, 112, 204, 196, 18); g.stroke();
       g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
@@ -157,8 +132,24 @@ const Render = (() => {
       const shine = g.createLinearGradient(0, 0, 256, 200);
       shine.addColorStop(0.3, 'rgba(255,255,255,0)'); shine.addColorStop(0.45, 'rgba(255,255,255,.22)'); shine.addColorStop(0.6, 'rgba(255,255,255,0)');
       g.fillStyle = shine; g.fillRect(0, 0, 256, 384);
-    }),
-    card: (key) => GL.texture('card:' + key, 180, 252, (g) => CardArt.face(g, Catalog.card(key), 180, 252)),
+  }
+  const art = new Map();
+  function packImage(id) {
+    if (!art.has(id)) {
+      const c = document.createElement('canvas');
+      c.width = 256; c.height = 384;
+      const g = c.getContext('2d'), inner = document.createElement('canvas');
+      inner.width = 256; inner.height = 384;
+      paintPack(inner.getContext('2d'), id);
+      const bg = g.createLinearGradient(0, 0, 0, 384);
+      bg.addColorStop(0, Catalog.PRODUCTS[id].color); bg.addColorStop(0.5, '#2a2c5e'); bg.addColorStop(1, Catalog.PRODUCTS[id].color);
+      g.fillStyle = bg; g.fillRect(0, 0, 256, 384);
+      g.drawImage(inner, 17, 58, 222, 333);
+      art.set(id, c.toDataURL('image/png'));
+    }
+    return art.get(id);
+  }
+  Object.assign(T, {
     sign: (text, bg, fg, w = 512, h = 128, sub = '') => GL.texture(`sign:${text}:${sub}:${bg}:${w}:${h}`, w, h, (g) => {
       g.fillStyle = bg; g.fillRect(0, 0, w, h);
       g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -199,7 +190,7 @@ const Render = (() => {
       g.fillStyle = '#2e4a62'; g.beginPath(); g.arc(128, 128, 24, 0, TAU); g.fill();
       noise(g, 256, 256, 3000, 0.09, 13);
     }),
-  };
+  });
 
   /* ---------- helpers for the room ---------- */
   const flat = (m, x0, z0, x1, z1, y, colour, o) => m.quad([[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]], colour, o);
@@ -221,9 +212,20 @@ const Render = (() => {
     else m.rbox(W - thick, y0, a, W, y1, b, 0.01, colour, o);
   }
 
+  // The stretches of a wall (0..len) that are left once the holes are cut out.
+  function spans(len, holes) {
+    const out = [];
+    let at = 0;
+    for (const [a, b] of [...holes].sort((x, y) => x[0] - y[0])) { if (a > at) out.push([at, a]); at = Math.max(at, b); }
+    if (at < len) out.push([at, len]);
+    return out;
+  }
+  const SILL = 0.98, LINTEL = 2.6, DOORTOP = 2.45, THICK = 0.12;
+
   function shell(m, g, s) {
-    const W = roomW, H = roomH, lit = s.upgrades.lighting;
+    const W = roomW, H = roomH, lit = s.upgrades.lighting, { door, windows } = City.openings(H);
     flat(m, 0, 0, W, H, 0, '#ffffff', { tex: T.floor(), gloss: 0.5, uvs: [[0, 0], [W / 2.4, 0], [W / 2.4, H / 2.4], [0, H / 2.4]] });
+    flat(m, -THICK, door[0], 0, door[1], 0.001, '#b9b6ae', { tex: T.plaster(), gloss: 0.4 });
     flat(m, 0, 0, W, H, CEIL, '#ffffff', { tex: T.ceiling(), n: [0, -1, 0], glow: 0.12, uvs: [[0, 0], [W / 1.2, 0], [W / 1.2, H / 1.2], [0, H / 1.2]] });
     for (const [x, z] of lampSpots) {
       m.rbox(x - 0.66, CEIL - 0.06, z - 0.2, x + 0.66, CEIL, z + 0.2, 0.02, '#8d9096');
@@ -232,36 +234,73 @@ const Render = (() => {
     const walls = { back: '#3d6a80', front: '#e6dcc8', left: '#e6dcc8', right: '#e6dcc8' };
     for (const side of ['back', 'front', 'left', 'right']) {
       const len = side === 'back' || side === 'front' ? W : H, rep = (u, v) => [[0, 0], [u, 0], [u, v], [0, v]];
-      hang(m, side, 0, len, 0.98, CEIL, walls[side], { tex: T.plaster(), uvs: rep(len / 1.6, 1.3) }, 0.001);
-      hang(m, side, 0, len, 0, 0.98, '#8b6342', { tex: T.plaster() }, 0.001);
-      for (let u = 0.06; u < len - 0.1; u += 0.34) trim(m, side, u, u + 0.27, 0.16, 0.88, 0.018, '#9d724d', { gloss: 0.25 });
-      trim(m, side, 0, len, 0, 0.12, 0.035, '#5a3d28');
-      trim(m, side, 0, len, 0.94, 1.0, 0.04, '#c29468', { gloss: 0.4 });
+      // On the street wall u runs the other way: u = H - z.
+      const way = side === 'left' ? [[H - door[1], H - door[0]]] : [];
+      const glass = side === 'left' ? windows.map(([a, b]) => [H - b, H - a]) : [];
+      const band = (y0, y1, holes, colour, repV) => { for (const [a, b] of spans(len, holes)) hang(m, side, a, b, y0, y1, colour, { tex: T.plaster(), uvs: rep((b - a) / 1.6, repV) }, 0.001); };
+      band(0, SILL, way, '#8b6342', 1);
+      band(SILL, DOORTOP, [...way, ...glass], walls[side], 1);
+      band(DOORTOP, LINTEL, glass, walls[side], 0.2);
+      band(LINTEL, CEIL, [], walls[side], 0.4);
+      for (const [a, b] of spans(len, way)) {
+        for (let u = a + 0.06; u < b - 0.3; u += 0.34) trim(m, side, u, u + 0.27, 0.16, 0.88, 0.018, '#9d724d', { gloss: 0.25 });
+        trim(m, side, a, b, 0, 0.12, 0.035, '#5a3d28');
+        trim(m, side, a, b, 0.94, 1.0, 0.04, '#c29468', { gloss: 0.4 });
+      }
       trim(m, side, 0, len, CEIL - 0.12, CEIL, 0.05, '#f6f2e8');
     }
-    // Shop windows with the street outside.
+
+    // The same wall seen from the pavement: a painted timber shop front.
+    const outer = (z0, z1, y0, y1, colour, o) => m.quad([[-THICK, y1, z0], [-THICK, y1, z1], [-THICK, y0, z1], [-THICK, y0, z0]], colour, { ...o, n: [-1, 0, 0] });
+    for (const [a, b] of spans(H, [door])) {
+      outer(a, b, 0, SILL, '#2f6a63', { tex: T.plaster(), gloss: 0.3 });
+      for (let z = a + 0.1; z < b - 0.3; z += 0.62) m.rbox(-THICK - 0.02, 0.2, z, -THICK, 0.78, Math.min(b - 0.08, z + 0.48), 0.008, '#3b7d74', { gloss: 0.3 });
+      m.rbox(-THICK - 0.03, 0, a, -THICK, 0.14, b, 0.008, '#1f4a45');
+    }
+    for (const [a, b] of spans(H, [door, ...windows])) outer(a, b, SILL, DOORTOP, '#2f6a63', { tex: T.plaster() });
+    for (const [a, b] of spans(H, windows)) outer(a, b, DOORTOP, LINTEL, '#2f6a63', { tex: T.plaster() });
+    outer(0, H, LINTEL, CEIL + 0.02, '#2f6a63', { tex: T.plaster() });
+
+    // Windows: frames, a sill with a few things on show, and the glass.
+    const white = '#f3eee2';
+    windows.forEach(([a, b], w) => {
+      m.rbox(-THICK - 0.04, SILL - 0.05, a - 0.05, 0.14, SILL + 0.01, b + 0.05, 0.01, '#c29468', { gloss: 0.4 });
+      m.rbox(-THICK - 0.01, LINTEL - 0.02, a - 0.05, 0.04, LINTEL + 0.06, b + 0.05, 0.01, white, { gloss: 0.3 });
+      for (const [z0, z1] of [[a - 0.06, a + 0.02], [b - 0.02, b + 0.06], [(a + b) / 2 - 0.025, (a + b) / 2 + 0.025]]) m.rbox(-THICK - 0.01, SILL, z0, 0.03, LINTEL, z1, 0.008, white, { gloss: 0.3 });
+      ['pack_ember', 'pack_tide', 'pack_star'].forEach((id, i) => {
+        const z = a + 0.22 + i * 0.2 + (w % 2) * 0.1;
+        m.box(-0.02, SILL + 0.01, z, 0.015, SILL + 0.27, z + 0.16, Catalog.PRODUCTS[id].color, { faces: { px: T.pack(id), nx: T.pack(id) }, gloss: 0.8 });
+      });
+      g.quad([[-0.06, LINTEL, a], [-0.06, LINTEL, b], [-0.06, SILL, b], [-0.06, SILL, a]], '#bfe0ff18', { unlit: true });
+      g.quad([[-0.055, LINTEL - 0.05, a + 0.25], [-0.055, LINTEL - 0.05, a + 0.55], [-0.055, SILL + 0.05, a + 0.12], [-0.055, SILL + 0.05, a + 0.02]], '#ffffff1e', { unlit: true });
+    });
+    // Door frame and the sign you tap to open the shop.
+    for (const z of [door[0], door[1]]) m.rbox(-THICK - 0.015, 0, z - 0.035, 0.03, DOORTOP, z + 0.035, 0.01, '#3c2c20', { gloss: 0.5 });
+    m.rbox(-THICK - 0.015, DOORTOP, door[0] - 0.035, 0.03, DOORTOP + 0.09, door[1] + 0.035, 0.01, '#3c2c20', { gloss: 0.5 });
+    const sign = T.sign(s.open ? 'OPEN' : 'CLOSED', s.open ? '#1f9d5b' : '#c0392b', '#ffffff', 256, 192, s.open ? 'tap to close' : 'tap to open');
+    const z0 = door[1] + 0.07, z1 = door[1] + 0.53;
+    m.rbox(-THICK - 0.03, 1.33, z0 - 0.03, 0.03, 1.77, z1 + 0.03, 0.012, '#2b2d36');
+    m.quad([[0.033, 1.74, z1], [0.033, 1.74, z0], [0.033, 1.36, z0], [0.033, 1.36, z1]], '#ffffff', { tex: sign, glow: 0.6, n: [1, 0, 0] });
+    m.quad([[-THICK - 0.033, 1.74, z0], [-THICK - 0.033, 1.74, z1], [-THICK - 0.033, 1.36, z1], [-THICK - 0.033, 1.36, z0]], '#ffffff', { tex: sign, glow: 0.6, n: [-1, 0, 0] });
+
+    // Framed card art along the inner walls.
     for (const [side, len] of [['front', W], ['right', H]]) {
-      let n = side === 'front' ? 0 : 1;
-      for (let u = 0.9; u + 2.3 <= len - 0.4; u += 3.1, n++) {
-        hang(m, side, u, u + 2.3, 1.06, 2.56, '#ffffff', { tex: T.street(n % 3), unlit: true }, 0.01);
-        for (const [a, b, y0, y1] of [[u - 0.08, u + 2.38, 2.54, 2.66], [u - 0.08, u + 2.38, 0.98, 1.08], [u - 0.08, u + 0.02, 1.0, 2.6], [u + 2.28, u + 2.38, 1.0, 2.6], [u + 1.12, u + 1.18, 1.05, 2.57]]) trim(m, side, a, b, y0, y1, 0.07, '#f3eee2', { gloss: 0.3 });
-        trim(m, side, u - 0.12, u + 2.42, 0.99, 1.03, 0.14, '#c29468', { gloss: 0.4 });
-      }
-      for (let u = 3.45; u + 0.6 <= len - 0.4; u += 3.1) {
-        trim(m, side, u, u + 0.56, 1.42, 2.22, 0.03, '#2b2d36', { gloss: 0.4 });
-        hang(m, side, u + 0.04, u + 0.52, 1.46, 2.18, '#ffffff', { tex: T.card(['ember-23', 'tide-21', 'star-20', 'ember-19'][Math.round(u) % 4]) }, 0.034);
+      let n = side === 'front' ? 0 : 3;
+      for (let u = 0.8; u + 1.1 <= len - 0.3; u += 2.3, n++) {
+        trim(m, side, u, u + 0.86, 1.24, 2.4, 0.035, '#2b2d36', { gloss: 0.5 });
+        hang(m, side, u + 0.05, u + 0.81, 1.29, 2.35, '#ffffff', { tex: T.card(['ember-23', 'tide-21', 'star-20', 'ember-19', 'tide-24', 'star-23', 'ember-24', 'star-24'][n % 8]), glow: 0.12 }, 0.039);
+        if (side === 'front' && u + 2.1 <= len - 0.3) {
+          const x = W - (u + 1.6);
+          trim(m, side, u + 1.25, u + 1.95, 1.5, 1.53, 0.2, '#c29468', { gloss: 0.4 });
+          product(m, 'plush', x, 1.53, H - 0.11, 0.17, -1, n);
+        }
       }
     }
     // Shop name, lit from behind.
     trim(m, 'back', 0.6, 4.5, 2.1, 2.82, 0.05, '#1c2436', { gloss: 0.5 });
     hang(m, 'back', 0.68, 4.42, 2.16, 2.76, '#ffffff', { tex: T.sign(s.name.slice(0, 24), '#1c2436', '#ffd98a', 640, 112), glow: 0.85 }, 0.054);
 
-    // Glass door on the left wall, with the sign you flip to open the shop.
     const z = World.DOOR.y;
-    hang(m, 'left', H - z - 0.96, H - z - 0.04, 0.12, 2.28, '#ffffff', { tex: T.street(2), unlit: true }, 0.016);
-    for (const [a, b, y0, y1] of [[z - 0.08, z + 0.04, 0, 2.42], [z + 0.96, z + 1.08, 0, 2.42], [z - 0.08, z + 1.08, 2.28, 2.42], [z + 0.04, z + 0.96, 0, 0.14], [z + 0.04, z + 0.96, 1.04, 1.12]]) m.rbox(0, y0, a, 0.07, y1, b, 0.012, '#4a3426', { gloss: 0.5 });
-    m.rod([0.12, 0.98, z + 0.84], [0.12, 1.3, z + 0.84], 0.016, 0.016, '#d9b25a', { gloss: 1 });
-    hang(m, 'left', H - z - 0.8, H - z - 0.16, 1.4, 1.72, '#ffffff', { tex: T.sign(s.open ? 'OPEN' : 'CLOSED', s.open ? '#1f9d5b' : '#c0392b', '#ffffff', 256, 128, s.open ? 'tap to close' : 'tap to open'), glow: 0.55 }, 0.1);
     flat(m, 0.07, World.DELIVERY.y + 0.07, 0.93, World.DELIVERY.y + 0.93, 0.008, '#6d5844', { tex: T.plaster() });
     flat(m, 0.12, z + 0.08, 0.82, z + 0.92, 0.009, '#4a4038', { tex: T.plaster() });
 
@@ -269,7 +308,7 @@ const Render = (() => {
     const fade = { tex: T.fade(), unlit: true };
     g.quad([[0, 0.004, 0], [W, 0.004, 0], [W, 0.004, 0.45], [0, 0.004, 0.45]], '#ffffff', fade);
     g.quad([[W, 0.004, H], [0, 0.004, H], [0, 0.004, H - 0.45], [W, 0.004, H - 0.45]], '#ffffff', fade);
-    g.quad([[0, 0.004, H], [0, 0.004, 0], [0.45, 0.004, 0], [0.45, 0.004, H]], '#ffffff', fade);
+    for (const [a, b] of spans(H, [door])) g.quad([[0, 0.004, b], [0, 0.004, a], [0.45, 0.004, a], [0.45, 0.004, b]], '#ffffff', fade);
     g.quad([[W, 0.004, 0], [W, 0.004, H], [W - 0.45, 0.004, H], [W - 0.45, 0.004, 0]], '#ffffff', fade);
   }
 
@@ -505,6 +544,7 @@ const Render = (() => {
     if (W !== roomW || H !== roomH || !sunM) { roomW = W; roomH = H; setUpLight(); }
     const fixed = [], props = [];
     fixed.push(keep('shell', JSON.stringify([W, H, s.name, s.open, s.upgrades.lighting]), (m, g) => shell(m, g, s)));
+    fixed.push(keep('city', JSON.stringify([H, s.name]), (m, g) => City.build(m, g, { H, name: s.name })));
     props.push(keep('counter', String(s.upgrades.register), (m, g) => counter(m, g, s)));
     props.push(keep('display', JSON.stringify([s.upgrades.display, s.display.map((d) => [d.card, d.price])]), (m, g) => display(m, g, s)));
     if (s.storage) props.push(keep('rack', JSON.stringify(s.storage), (m, g) => rack(m, g, s)));
@@ -518,7 +558,7 @@ const Render = (() => {
     targets = [
       { kind: 'counter', rect: World.COUNTER, min: [2, 0, 3.1], max: [4, 1.5, 3.9] },
       { kind: 'display', rect: World.DISPLAY, min: [5, 0, 0], max: [7, 1.3, 0.9] },
-      { kind: 'door', rect: World.DOOR, min: [-0.1, 0, World.DOOR.y], max: [0.16, 2.4, World.DOOR.y + 1] },
+      { kind: 'door', rect: World.DOOR, min: [-0.18, 1.25, World.GAP[1] + 0.04], max: [0.08, 1.85, World.GAP[1] + 0.58] },
     ];
     if (s.storage) targets.push({ kind: 'rack', rect: { x: 0, y: 1, w: 0.3, h: 2 }, min: [0, 0, 1.05], max: [0.34, 2.14, 2.95] });
     if (arrived.length) targets.push({ kind: 'delivery', rect: World.DELIVERY, min: [0.05, 0, World.DELIVERY.y], max: [1, arrived.length > 2 ? 1.05 : 0.6, World.DELIVERY.y + 1] });
@@ -535,7 +575,8 @@ const Render = (() => {
     for (let x = 2; x < roomW - 0.6; x += 3.4) for (let z = 1.8; z < roomH - 0.6; z += 3.1) lampSpots.push([x, z]);
     const f = SUN.map((v) => -v), r = unit(cross(f, [0, 0, 1])), u = cross(r, f);
     const axes = [r, u, f], lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
-    for (const x of [0, roomW]) for (const y of [0, CEIL]) for (const z of [0, roomH]) axes.forEach((a, i) => { const d = dot(a, [x, y, z]); lo[i] = Math.min(lo[i], d); hi[i] = Math.max(hi[i], d); });
+    // Reaches a little onto the pavement, so people and cars out there cast shadows too.
+    for (const x of [-5, roomW]) for (const y of [0, CEIL]) for (const z of [0, roomH]) axes.forEach((a, i) => { const d = dot(a, [x, y, z]); lo[i] = Math.min(lo[i], d); hi[i] = Math.max(hi[i], d); });
     sunM = new Float32Array(16);
     axes.forEach((a, i) => {
       const k = 2 / (hi[i] - lo[i]);
@@ -715,7 +756,7 @@ const Render = (() => {
     fwd = [sy * cp, sp, -cy * cp];
     right = [cy, 0, sy];
     up = cross(right, fwd);
-    const f = 1 / Math.tan(fovY / 2), near = 0.06, far = 60, a = width / height;
+    const f = 1 / Math.tan(fovY / 2), near = 0.06, far = 90, a = width / height;
     const z1 = (far + near) / (near - far), z2 = 2 * far * near / (near - far);
     const v = [[...right, -dot(right, eye)], [...up, -dot(up, eye)], [-fwd[0], -fwd[1], -fwd[2], dot(fwd, eye)]];
     const rows = [v[0].map((n, i) => n * f / a - shift * v[2][i]), v[1].map((n) => n * f), v[2].map((n, i) => n * z1 + (i === 3 ? z2 : 0)), v[2].map((n) => -n)];
@@ -739,24 +780,103 @@ const Render = (() => {
     }
     return t0 <= t1 ? t0 : null;
   }
+  // How far along the ray the street wall gets in the way, if it does.
+  function streetWall(d, solid) {
+    if (Math.abs(d[0]) < 0.02) return null;
+    const t = -eye[0] / d[0], y = eye[1] + d[1] * t, z = eye[2] + d[2] * t;
+    if (t <= 0 || y < 0 || y > CEIL || z < 0 || z > roomH) return null;
+    if (!solid) {
+      const { door, windows } = City.openings(roomH);
+      if (z > door[0] && z < door[1] && y < DOORTOP) return null;
+      if (y > SILL && y < LINTEL && windows.some(([a, b]) => z > a && z < b)) return null;
+    }
+    return { t, z };
+  }
   // What is under a point on the screen (the middle when no point is given).
-  function pick(px = width / 2 * (1 + shift), py = height / 2) {
+  // solid: windows count as wall, for hanging things up.
+  function pick(px = width / 2 * (1 + shift), py = height / 2, solid = false) {
     const d = ray(px, py);
     const floor = d[1] < -0.02 ? -eye[1] / d[1] : null;
-    let best = null, bestT = floor === null ? 14 : Math.min(14, floor);
+    const wall = streetWall(d, solid), blocked = wall && (floor === null || wall.t < floor);
+    let best = null, bestT = Math.min(14, floor === null ? 14 : floor, blocked ? wall.t + 0.25 : 14);
     for (const o of targets) {
       const t = hitBox(eye, d, o.min, o.max);
       if (t !== null && t <= bestT) { best = o; bestT = t; }
     }
     let ground = floor === null ? null : { x: eye[0] + d[0] * floor, y: eye[2] + d[2] * floor };
     // Walls count too, so posters and neon signs can be placed.
-    for (const [axis, other, size] of [[0, 2, roomH], [2, 0, roomW]]) {
-      if (d[axis] > -0.02) continue;
-      const t = -eye[axis] / d[axis], y = eye[1] + d[1] * t, u = eye[other] + d[other] * t;
-      if (t > 0 && (floor === null || t < floor) && y >= 0 && y <= CEIL && u >= 0 && u < size) ground = axis === 0 ? { x: 0.5, y: u } : { x: u, y: 0.5 };
+    if (blocked) ground = { x: eye[0] > 0 ? 0.5 : -0.5, y: wall.z };
+    if (d[2] < -0.02 && eye[0] > 0) {
+      const t = -eye[2] / d[2], y = eye[1] + d[1] * t, u = eye[0] + d[0] * t;
+      if (t > 0 && (floor === null || t < floor) && y >= 0 && y <= CEIL && u >= 0 && u < roomW) ground = { x: u, y: 0.5 };
     }
     return { target: best, ground };
   }
+
+  /* ---------- door, smell and spray ---------- */
+  let slide = 0, lastT = 0;
+  function doors(v, dt, people) {
+    const near = v.actors.concat(v.players || []).some((a) => Math.hypot(a.x, a.y - 6.5) < 1.45);
+    slide += ((near ? 1 : 0) - slide) * Math.min(1, dt * 7);
+    const panel = keep('door', 'door', (m, g) => {
+      const frame = '#3c2c20', o = { gloss: 0.6 };
+      for (const [y0, y1] of [[0.02, 0.16], [1.0, 1.06], [2.35, 2.44]]) m.rbox(-0.085, y0, -0.32, -0.035, y1, 0.32, 0.008, frame, o);
+      for (const [z0, z1] of [[-0.32, -0.27], [0.27, 0.32]]) m.rbox(-0.085, 0.02, z0, -0.035, 2.44, z1, 0.008, frame, o);
+      g.quad([[-0.06, 2.36, -0.28], [-0.06, 2.36, 0.28], [-0.06, 0.15, 0.28], [-0.06, 0.15, -0.28]], '#bfe4ff26', { unlit: true });
+      g.quad([[-0.055, 2.3, -0.1], [-0.055, 2.3, 0.08], [-0.055, 0.2, -0.16], [-0.055, 0.2, -0.24]], '#ffffff20', { unlit: true });
+    });
+    const at = [M.at(0, 0, 6.18 - slide * 0.62), M.at(0, 0, 6.82 + slide * 0.62)];
+    for (const model of at) people.push([panel.solid, model]);
+    return { mesh: panel.clear, at };
+  }
+  // Soft round clouds that always face you.
+  const puff = (key, rgb, alpha) => keep(key, key, (m, g) => {
+    const tex = GL.texture('soft:' + key, 128, 128, (c) => {
+      for (const [x, y, r] of [[64, 64, 56], [44, 54, 34], [84, 58, 32], [58, 84, 34], [76, 42, 28]]) {
+        const fade = c.createRadialGradient(x, y, 0, x, y, r);
+        fade.addColorStop(0, `rgba(${rgb},${alpha})`); fade.addColorStop(0.55, `rgba(${rgb},${alpha * 0.55})`); fade.addColorStop(1, `rgba(${rgb},0)`);
+        c.fillStyle = fade; c.fillRect(0, 0, 128, 128);
+      }
+    });
+    g.quad([[-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]], '#ffffff', { tex, unlit: true });
+  }).clear;
+  const facing = (x, y, z, k) => M.basis([x, y, z], [right[0] * k, right[1] * k, right[2] * k], [up[0] * k, up[1] * k, up[2] * k], [-fwd[0], -fwd[1], -fwd[2]]);
+  // Green clouds round anyone who smells, and the mist from your can.
+  function clouds(v) {
+    const green = puff('stench', '112,190,24', 0.6), white = puff('mist', '236,248,255', 0.3);
+    for (const a of v.actors) {
+      if (!a.smell) continue;
+      // A puddle of it round their feet.
+      GL.draw(green, M.basis([a.x, 0.02, a.y], [0.75, 0, 0], [0, 0, -0.75], [0, 1, 0]));
+      for (let k = 0; k < 16; k++) {
+        const life = (v.t * 0.33 + k / 16 + (a.phase || 0)) % 1, turn = k * 2.4 + v.t * 0.8, out = 0.27 + 0.13 * Math.sin(k * 1.7);
+        GL.draw(green, facing(a.x + Math.cos(turn) * out, 0.3 + life * 1.95, a.y + Math.sin(turn) * out, (0.13 + life * 0.22) * Math.min(1, (1 - life) * 3)));
+      }
+    }
+    for (const p of v.mist || []) GL.draw(white, facing(p.x, p.y, p.z, p.r * 1.3));
+  }
+  function flies(v, people) {
+    const fly = keep('fly', 'fly', (m) => { m.ball([0, 0, 0], 0.016, 0.012, 0.016, '#14120c', { seg: 6, ring: 4 }); for (const k of [-1, 1]) m.ball([k * 0.018, 0.01, 0], 0.016, 0.004, 0.009, '#dfe8f0', { seg: 6, ring: 4 }); }).solid;
+    for (const a of v.actors) {
+      if (!a.smell) continue;
+      for (let k = 0; k < 4; k++) {
+        const s = v.t * (3 + k * 0.7) + k * 1.9;
+        people.push([fly, M.at(a.x + Math.cos(s) * (0.24 + k * 0.04), 1.78 + Math.sin(s * 1.7) * 0.14, a.y + Math.sin(s * 1.3) * (0.22 + k * 0.03))]);
+      }
+    }
+  }
+  // Your right hand with the deodorant.
+  const can = (v) => keep('can', JSON.stringify([v.skin, v.shirt]), (m) => {
+    m.loft([[-0.13, 0.042, 0.042], [-0.12, 0.052, 0.052], [0.1, 0.052, 0.052], [0.125, 0.036, 0.036], [0.13, 0.012, 0.012]], '#22b5a5', { seg: 16, gloss: 1.2 });
+    m.loft([[-0.055, 0.054, 0.054], [0.05, 0.054, 0.054]], '#f4f7ff', { seg: 16, gloss: 0.8 });
+    m.loft([[0.13, 0.022, 0.022], [0.165, 0.022, 0.022], [0.168, 0.004, 0.004]], '#e9ebf2', { seg: 10, gloss: 1 });
+    m.rbox(-0.012, 0.15, -0.042, 0.012, 0.166, -0.018, 0.004, '#c9ccd6', { gloss: 1 });
+    for (let i = 0; i < 4; i++) m.rod([0.055, -0.07 + i * 0.033, 0.01], [-0.035, -0.066 + i * 0.033, -0.052], 0.015, 0.013, v.skin, { seg: 7 });
+    m.ball([0.062, -0.025, 0.03], 0.033, 0.075, 0.048, v.skin, { seg: 10, ring: 8 });
+    m.rod([0.02, 0.06, 0.055], [0.0, 0.168, -0.012], 0.017, 0.012, v.skin, { seg: 7 });
+    m.rod([0.07, -0.07, 0.06], [0.17, -0.19, 0.2], 0.035, 0.045, v.skin);
+    m.rod([0.15, -0.17, 0.17], [0.28, -0.31, 0.34], 0.052, 0.064, v.shirt);
+  }).solid;
 
   /* ---------- one frame ---------- */
   // v: { shop, camera, actors, items, held, ghost, marks, aim, moving, push, skin, shirt, t }
@@ -767,8 +887,22 @@ const Render = (() => {
     adapt(performance.now());
     const { fixed, props } = scene(v.shop);
     look(v.camera);
+    const dt = Math.min(0.1, Math.max(0, v.t - lastT));
+    lastT = v.t;
     const people = [];
     for (const a of v.actors) pose(a, v.t, people);
+    // The street only needs working out when some of it can be in view.
+    const facingIn = eye[0] > 0.6 && fwd[0] > 0.55;
+    const humans = (v.players || []).map((p) => [p.x, p.y]);
+    City.drive(dt, roomH, humans);
+    const passers = [];
+    if (!facingIn) {
+      const ahead = (x, z) => (x - eye[0]) * fwd[0] + (z - eye[2]) * fwd[2] > -2.5;
+      for (const a of City.walkers(v.t, roomH, humans)) if (ahead(a.x, a.y)) { passers.push(a); pose(a, v.t, people); }
+      for (const c of City.traffic()) if (ahead(c.x, c.z)) people.push([c.mesh, M.stand(c.x, 0, c.z, c.yaw)]);
+    }
+    const panels = doors(v, dt, people);
+    flies(v, people);
     if (v.items && v.items.length) { const e = goods(v.items); people.push([e.solid, M.identity()]); }
     let ghost = null;
     if (v.ghost) ghost = keep('ghost', JSON.stringify(v.ghost), (m, g) => { for (const c of v.ghost) flat(g, c.x + 0.06, c.y + 0.06, c.x + 0.94, c.y + 0.94, 0.025, c.ok ? '#4fd18baa' : '#ff6b7acc', { unlit: true }); });
@@ -781,12 +915,15 @@ const Render = (() => {
     const lamps = new Float32Array(18);
     for (let i = 0; i < 6; i++) { const l = near[i] || near[0] || [roomW / 2, roomH / 2]; lamps.set([l[0], CEIL - 0.3, l[1]], i * 3); }
     const lit = v.shop.upgrades.lighting;
-    GL.beginScene({ width: cv.width, height: cv.height, vp: matrix, sunM, eye, sunDir: SUN, lamps, power: 0.55 + lit * 0.07 });
+    GL.beginScene({ width: cv.width, height: cv.height, vp: matrix, sunM, eye, sunDir: SUN, lamps, power: 0.55 + lit * 0.07, room: [roomW, CEIL, roomH] });
+    GL.draw(City.sky(), M.at(eye[0], 0, eye[2]));
     for (const e of [...fixed, ...props]) GL.draw(e.solid);
     for (const [mesh, model] of people) GL.draw(mesh, model);
     GL.glass(true);
     for (const e of [...fixed, ...props]) GL.draw(e.clear);
-    for (const a of v.actors) GL.draw(keep('feet', 'feet', (m, g) => shade(g, -0.2, -0.17, 0.2, 0.17, 0.14, 0.01)).clear, M.at(a.x, 0, a.y));
+    for (const a of v.actors.concat(passers)) GL.draw(keep('feet', 'feet', (m, g) => shade(g, -0.2, -0.17, 0.2, 0.17, 0.14, 0.01)).clear, M.at(a.x, 0, a.y));
+    for (const model of panels.at) GL.draw(panels.mesh, model);
+    clouds(v);
     if (ghost) GL.draw(ghost.clear);
     GL.glass(false);
     if (v.held && Catalog.PRODUCTS[v.held.product]) {
@@ -805,7 +942,18 @@ const Render = (() => {
         GL.draw(one.solid, M.mul(base, M.at(x * (1 - push), y + 0.11 + Math.sin(push * Math.PI) * 0.06, z - push * 0.5)));
       }
     }
+    if (v.can && !v.held) {
+      const tall = width < height, base = M.basis(eye, right, up, [-fwd[0], -fwd[1], -fwd[2]]), jolt = v.can.spraying ? Math.sin(v.t * 40) * 0.006 : 0;
+      GL.clearDepth();
+      GL.draw(can(v), M.mul(base, M.mul(M.at(tall ? 0.12 : 0.27, (tall ? -0.33 : -0.19) + jolt, -0.66), M.roll(0, 0, 0, 0.22))));
+    }
     labels(v);
+  }
+
+  // True when the shop wall stands between your eyes and that point.
+  function hidden(x, y, z) {
+    const d = [x - eye[0], y - eye[1], z - eye[2]], far = Math.hypot(...d), wall = streetWall(d.map((n) => n / far), false);
+    return !!wall && wall.t < far - 0.1;
   }
 
   function pill(text, x, y, colour, bg, size) {
@@ -822,7 +970,7 @@ const Render = (() => {
     ctx.clearRect(0, 0, width, height);
     for (const a of v.actors) {
       const p = project(a.x, 2.0, a.y);
-      if (p.depth < 0.4 || p.depth > 16 || p.x < -60 || p.x > width + 60) continue;
+      if (p.depth < 0.4 || p.depth > 16 || p.x < -60 || p.x > width + 60 || hidden(a.x, 1.6, a.y)) continue;
       const size = Math.max(10, Math.min(15, 42 / p.depth));
       let y = p.y;
       if (a.name) { pill(a.name, p.x, y, a.nameColor || '#fff', '#12142bd0', size); y -= size * 1.9; }
@@ -856,5 +1004,5 @@ const Render = (() => {
   };
   const targetList = () => targets;
 
-  return { init, draw, pick, project, markAt, targetPoint, targets: targetList, marks: () => marksShown, quality };
+  return { init, draw, pick, packImage, project, markAt, targetPoint, targets: targetList, marks: () => marksShown, quality };
 })();

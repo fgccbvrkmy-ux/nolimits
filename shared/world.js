@@ -12,6 +12,16 @@
   const QUEUE = [[2.5, 4.5], [3.5, 4.5], [3.5, 5.5], [2.5, 5.5], [4.5, 5.5], [4.5, 4.5], [1.5, 5.5], [1.5, 4.5], [1.5, 3.5], [4.5, 3.5]];
   const CASHIER = [2.5, 2.5];
 
+  // Outside: the street runs along the west wall (x < 0). The only way through that wall is the doorway.
+  const GAP = [5.86, 7.14];
+  const STREET = { x0: -11, end: 9, spawn: 8.6 };
+  const OUTSIDE = [-0.75, 6.5], INSIDE = [0.55, 6.5];
+  // Things on the pavements you have to walk round, as [x0, z0, x1, z1]. H is the depth of the shop.
+  const furniture = (H) => [
+    [-2.62, -4.2, -2.28, -3.86], [-2.62, H + 3.4, -2.28, H + 3.74], [-9.0, 1.83, -8.66, 2.17], [-9.0, H - 1.17, -8.66, H - 0.83],
+    [-2.6, -1.75, -2.1, -1.25], [-2.6, H + 1.0, -2.1, H + 1.5], [-10.6, -5.3, -10.1, -4.8], [-10.6, 5.2, -10.1, 5.7], [-10.6, H + 4, -10.1, H + 4.5],
+    [-2.52, 4.45, -2.08, 4.95], [-2.55, 8.75, -2.15, 9.15], [-10.9, 8.2, -10.4, 9.9],
+  ];
   const size = (s) => { const [W, H] = C.EXPANSIONS[s.expansion].size; return { W, H }; };
   const layerOf = (f) => (f.type === 'shelf' ? 'solid' : C.DECOR[f.kind].layer);
   const rectOf = (f) => ({ x: f.x, y: f.y, w: 1, h: 1 });
@@ -22,12 +32,27 @@
     const fill = (r) => { for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) cells[y * W + x] = 1; };
     fill(COUNTER); fill(DISPLAY);
     for (const f of s.fixtures) if (layerOf(f) === 'solid') fill(rectOf(f));
-    return { W, H, cells };
+    return { W, H, cells, furniture: furniture(H) };
   }
   const solidAt = (g, x, y) => x < 0 || y < 0 || x >= g.W || y >= g.H || g.cells[y * g.W + x] === 1;
+  const offStreet = (g, x, y) => x < STREET.x0 || y < -STREET.end || y > g.H + STREET.end;
   function blocked(g, x, y) {
     const x0 = Math.floor(x - RADIUS), x1 = Math.floor(x + RADIUS), y0 = Math.floor(y - RADIUS), y1 = Math.floor(y + RADIUS);
-    return solidAt(g, x0, y0) || solidAt(g, x1, y0) || solidAt(g, x0, y1) || solidAt(g, x1, y1);
+    if (x - RADIUS >= 0) return solidAt(g, x0, y0) || solidAt(g, x1, y0) || solidAt(g, x0, y1) || solidAt(g, x1, y1);
+    if (x + RADIUS < 0) {
+      return offStreet(g, x - RADIUS, y - RADIUS) || offStreet(g, x, y + RADIUS) ||
+        g.furniture.some(([a, b, c, d]) => x + RADIUS > a && x - RADIUS < c && y + RADIUS > b && y - RADIUS < d);
+    }
+    // Standing in the doorway.
+    return y - RADIUS < GAP[0] || y + RADIUS > GAP[1] || (x + RADIUS >= 0 && (solidAt(g, x1, y0) || solidAt(g, x1, y1)));
+  }
+  // Is this single point somewhere a person can be?
+  const walkable = (g, x, y) => (x < 0 ? !offStreet(g, x, y) : !solidAt(g, Math.floor(x), Math.floor(y)));
+  // A step from one side of the west wall to the other has to go through the doorway.
+  function throughDoor(x0, y0, x1, y1) {
+    if ((x0 < 0) === (x1 < 0)) return true;
+    const y = y0 + (y1 - y0) * (x0 / (x0 - x1));
+    return y > GAP[0] && y < GAP[1];
   }
   // Move with wall sliding, in small steps so nothing is tunnelled through.
   function step(g, x, y, dx, dy) {
@@ -65,6 +90,14 @@
     return null;
   }
   const pathTo = (g, x, y, tx, ty) => search(g, x, y, (cx, cy) => cx === Math.floor(tx) && cy === Math.floor(ty));
+  // A walk from anywhere to anywhere, going in and out through the door.
+  function route(g, x, y, tx, ty) {
+    const out = x < 0, toOut = tx < 0;
+    if (out && toOut) return [[tx, ty]];
+    if (out) { const p = pathTo(g, INSIDE[0], INSIDE[1], tx, ty); return p && [OUTSIDE, INSIDE, ...p]; }
+    if (toOut) { const p = pathTo(g, x, y, INSIDE[0], INSIDE[1]); return p && [...p, INSIDE, OUTSIDE, [tx, ty]]; }
+    return pathTo(g, x, y, tx, ty);
+  }
   const distToRect = (x, y, r) => Math.hypot(Math.max(r.x - x, 0, x - r.x - r.w), Math.max(r.y - y, 0, y - r.y - r.h));
   // Path to the closest free tile beside an object (orthogonal neighbours only).
   const approach = (g, x, y, r) => search(g, x, y, (cx, cy) => !solidAt(g, cx, cy) && distToRect(cx + 0.5, cy + 0.5, r) <= 0.75);
@@ -91,5 +124,5 @@
     return null;
   }
 
-  return { RADIUS, SPEED, REACH, COUNTER, DISPLAY, DOOR, DELIVERY, QUEUE, CASHIER, size, layerOf, rectOf, inRect, grid, solidAt, blocked, step, clearLine, pathTo, approach, distToRect, canPlace, reserved };
+  return { GAP, STREET, OUTSIDE, INSIDE, furniture, walkable, throughDoor, route, RADIUS, SPEED, REACH, COUNTER, DISPLAY, DOOR, DELIVERY, QUEUE, CASHIER, size, layerOf, rectOf, inRect, grid, solidAt, blocked, step, clearLine, pathTo, approach, distToRect, canPlace, reserved };
 });

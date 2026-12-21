@@ -410,26 +410,8 @@ const UI = (() => {
     return (S.shop.reveals || []).find((r) => (r.owners.includes(S.me.id) && !S.hidden.has(r.id)) || r.id === S.watch) || null;
   }
 
-  const torn = new Set();
-  function sealed(r) {
-    const color = C.PRODUCTS['pack_' + r.set].color;
-    const pack = h('button', { type: 'button', class: 'pack', id: 'tear', style: `--pack:${color}`, 'aria-label': 'Tear the pack open', on: { click: () => {
-      if (pack.classList.contains('ripping')) return;
-      pack.classList.add('ripping');
-      Sound.tear();
-      setTimeout(() => { torn.add(r.id); renderOverlay(); act('flip', { id: r.id }); }, 450);
-    } } }, h('span', { class: 'lid' }), h('b', {}, C.SETS[r.set].name), h('span', { class: 'star' }, '✦'), h('small', {}, 'BOOSTER · 5 CARDS'));
-    return [
-      h('h2', {}, `Opening ${C.SETS[r.set].name}`),
-      pack,
-      h('p', { style: 'text-align:center;font-weight:800' }, 'Tap the pack to tear it open'),
-      h('div', { class: 'row', style: 'justify-content:center' }, btn('Later', () => { S.hidden.add(r.id); renderOverlay(); }, { class: 'ghost' })),
-    ];
-  }
-
   function revealScreen(r) {
     const mine = r.owners.includes(S.me.id);
-    if (mine && r.type === 'solo' && r.idx === 0 && !r.done && !torn.has(r.id)) return sealed(r);
     const title = r.done && r.type === 'pulloff' ? (r.winner ? (r.winner === S.me.id ? '🏆 You win the Pull-off!' : `${r.names[r.winner]} wins the Pull-off`) : '🤝 A draw!')
       : r.type === 'party' ? '👯 Pack party' : r.type === 'pulloff' ? '🔥 Rare Pull-off' : mine ? `Opening ${C.SETS[r.set].name}` : `Watching ${r.names[r.owners[0]]} open packs`;
     const canFlip = mine && r.type !== 'pulloff' && !r.done;
@@ -518,11 +500,25 @@ const UI = (() => {
       h('div', { class: 'row', style: 'justify-content:center;margin-top:10px' }, btn(locked ? `Waiting for ${a.names[other]}…` : 'Lock in', async () => { const i = battle.card; if (await act('pick', { i, tactic: battle.tactic })) battle.card = null; }, { class: 'primary', id: 'lock-in', disabled: locked || battle.card === null || (deck[battle.card] || {}).used }), quit)];
   }
 
+  function openPack(el, r) {
+    const away = () => { S.watch = null; renderOverlay(); };
+    Opener.show(el, r, {
+      me: S.me,
+      stock: (set) => S.shop.storage['pack_' + set] || 0,
+      flip: (all) => act('flip', { id: r.id, all }),
+      later: () => { S.hidden.add(r.id); away(); },
+      done: () => { S.finalReveal = null; away(); },
+      another: (set) => App.openPacks(set, 1),
+    });
+  }
+
   function renderOverlay() {
     const el = $('overlay');
     let content = null, kind = '';
+    el.classList.remove('opening');
     if (S.shop && S.role !== 'visitor') {
       const r = currentReveal(), a = S.shop.activity;
+      if (r && r.type === 'solo' && r.owners.includes(S.me.id)) { el.dataset.kind = 'open' + r.id; return openPack(el, r); }
       if (r) { content = revealScreen(r); kind = 'reveal' + r.id; announce(r); }
       else if (a && a.status === 'active' && a.ids.includes(S.me.id)) { content = a.type === 'trade' ? tradeScreen(a) : tourneyScreen(a); kind = a.type + a.id; }
     }

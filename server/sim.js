@@ -2,7 +2,7 @@
 // Customers, employees, deliveries. Runs only while at least one person is in the shop.
 const C = require('../shared/catalog.js');
 const W = require('../shared/world.js');
-const { rand, pick, uid } = require('./model.js');
+const { rand, pick, uid, fail } = require('./model.js');
 const P = require('./progress.js');
 
 const WALK = 1.9;
@@ -34,21 +34,57 @@ function walkTo(room, c, goal) {
 
 function say(c, text, seconds = 3) { c.bubble = text; c.bubbleUntil = Date.now() + seconds * 1000; }
 
+const streetEnd = (room, side) => (side < 0 ? -W.STREET.spawn : W.size(room.s).H + W.STREET.spawn);
+const stinking = (room) => room.customers.filter((c) => c.smell > 0 && c.x > 0 && c.state !== 'leave');
+
 function leaveShop(room, c, text) {
   if (text) say(c, text);
   c.state = 'leave';
   c.basket = [];
   c.wish = null;
-  walkTo(room, c, { type: 'spot', x: W.DOOR.x + 0.5, y: W.DOOR.y + 0.5 });
+  const away = [c.lane, streetEnd(room, c.side)];
+  if (c.x < 0) c.path = [away];
+  else {
+    walkTo(room, c, { type: 'spot', x: W.DOOR.x + 0.5, y: W.DOOR.y + 0.5 });
+    c.path.push(W.INSIDE, W.OUTSIDE, [c.lane, W.OUTSIDE[1]], away);
+  }
   room.touch('queue');
 }
 
+// Customers come walking down the pavement from one end of the street or the other.
 function spawn(room) {
-  const s = room.s;
-  const c = { id: uid(), name: pick(NAMES), tint: rand(8), x: W.DOOR.x + 0.5, y: W.DOOR.y + 0.5, basket: [], wish: null, path: [], state: 'walk', timer: 0, visits: 1 + (rand(100) < 45 ? 1 : 0), moving: false };
+  const side = rand(2) ? 1 : -1, lane = -0.8 - rand(100) / 100;
+  const c = { id: uid(), name: pick(NAMES), tint: rand(8), x: lane, y: streetEnd(room, side), side, lane, basket: [], wish: null, state: 'arrive', timer: 0, visits: 1 + (rand(100) < 45 ? 1 : 0), moving: false, smell: 0, gag: 0 };
+  c.path = [[lane, W.OUTSIDE[1] + side * 1.2], W.OUTSIDE, W.INSIDE];
+  // Every so often one of them has not had a shower in a while.
+  room.sinceStinker = (room.sinceStinker ?? 2) + 1;
+  if (room.customers.filter((x) => x.smell > 0).length < 2 && (room.sinceStinker >= 7 || (room.sinceStinker >= 5 && rand(100) < 40))) {
+    room.sinceStinker = 0;
+    c.smell = 100;
+    c.linger = 4;
+  }
   room.customers.push(c);
-  const roll = rand(100);
-  if (roll < 12 && C.levelFor(s.xp) >= 1) {
+}
+
+// Through the door: what did they come for?
+function enter(room, c) {
+  const s = room.s;
+  if (!s.open) return leaveShop(room, c, 'Oh, closed…');
+  c.state = 'walk';
+  if (c.smell > 0) {
+    room.event('🤢 A smelly customer walked in. Spray them before the others leave!', 'bad');
+    return wander(room, c);
+  }
+  if (stinking(room).length && rand(100) < 35) {
+    s.rep = Math.max(0, s.rep - 0.5); s.today.lost++; room.touch('rep', 'today');
+    return leaveShop(room, c, 'Phew! No thanks 🤢');
+  }
+  errand(room, c);
+}
+
+function errand(room, c) {
+  const s = room.s, roll = rand(100);
+  if (roll < 12 && c.smell <= 0) {
     const rarity = pick(['u', 'u', 'r', 'r', 'h']);
     const element = rand(100) < 50 ? pick(Object.keys(C.ELEMENTS)) : null;
     const base = { u: 4, r: 11, h: 32 }[rarity];
@@ -58,8 +94,37 @@ function spawn(room) {
     return;
   }
   const wantsSingle = s.display.length && roll < 40;
-  if (wantsSingle) { c.intent = 'single'; walkTo(room, c, { type: 'spot', x: 5 + rand(2) + 0.5, y: 1.5 }); }
+  if (wantsSingle) { c.intent = 'single'; c.state = 'walk'; walkTo(room, c, { type: 'spot', x: 5 + rand(2) + 0.5, y: 1.5 }); }
   else nextShelf(room, c);
+}
+
+// A smelly one drifts about, usually right up to other people.
+function wander(room, c) {
+  c.intent = 'wander';
+  c.state = 'walk';
+  const others = room.customers.filter((x) => x !== c && x.x > 0 && x.state !== 'leave' && x.smell <= 0);
+  const { W: width, H } = W.size(room.s);
+  for (let tries = 0; tries < 12; tries++) {
+    const at = others.length && tries < 3 ? pick(others) : { x: 1 + rand(Math.min(width - 2, 8)), y: 2 + rand(H - 3) };
+    if (!W.solidAt(room.grid, Math.floor(at.x), Math.floor(at.y)) && walkTo(room, c, { type: 'spot', x: Math.floor(at.x) + 0.5, y: Math.floor(at.y) + 0.5 })) return;
+  }
+}
+
+// Deodorant: three good puffs and they are bearable again.
+function spray(room, me, id) {
+  const s = room.s, c = room.customers.find((x) => x.id === id), l = room.live.get(me.id);
+  if (!c || !(c.smell > 0)) return;
+  if (!l || (l.x < 0) !== (c.x < 0) || Math.hypot(l.x - c.x, l.y - c.y) > 2.6) fail('Get closer to spray');
+  if (Date.now() - (l.sprayAt || 0) < 180) return;
+  l.sprayAt = Date.now();
+  c.smell = Math.max(0, c.smell - 34);
+  room.animate(me.id, 'spray');
+  if (c.smell) return say(c, c.smell > 40 ? 'Hey!' : 'Cough…', 1.5);
+  say(c, 'Ahh, fresh! 😌', 3);
+  s.rep = Math.min(100, s.rep + 1);
+  room.touch('rep');
+  P.addXp(room, 3);
+  room.event(`🧴 ${me.name} freshened up ${c.name}`, 'good', me.id);
 }
 
 function nextShelf(room, c) {
@@ -79,6 +144,10 @@ const accepts = (price, market) => rand(1000) < 1000 * (price <= market ? 0.97 :
 
 function decide(room, c) {
   const s = room.s;
+  if (c.intent === 'wander') {
+    if (--c.linger > 0) return wander(room, c);
+    return errand(room, c);
+  }
   if (c.intent === 'single') {
     const free = s.display.filter((d) => !isReservedCard(room, d.id));
     if (!free.length) return nextShelf(room, c);
@@ -161,8 +230,11 @@ function dropShelf(room, fixtureId) {
 function layoutChanged(room) {
   room.grid = W.grid(room.s);
   for (const c of room.customers) {
-    if (W.blocked(room.grid, c.x, c.y)) { c.x = W.DOOR.x + 0.5; c.y = W.DOOR.y + 0.5; }
-    if (c.goal && c.path.length && !walkTo(room, c, c.goal) && c.state !== 'leave') leaveShop(room, c);
+    // People still out on the pavement are not affected by the furniture.
+    if (c.state === 'arrive' || c.x < 0.5) continue;
+    if (W.blocked(room.grid, c.x, c.y)) { c.x = W.INSIDE[0]; c.y = W.INSIDE[1]; }
+    if (c.state === 'leave') leaveShop(room, c);
+    else if (c.goal && c.path.length && !walkTo(room, c, c.goal)) leaveShop(room, c);
   }
 }
 
@@ -186,11 +258,23 @@ function tickCustomers(room, now, dt) {
       if (inside(room) < 5 + s.expansion * 2 && room.customers.length < 20) spawn(room);
     }
   }
-  const line = queued(room);
+  const line = queued(room), smelly = stinking(room);
   for (const c of room.customers) {
     if (c.bubble && now > c.bubbleUntil) c.bubble = null;
     moveAlong(c, dt, WALK);
-    if (c.state === 'walk' && !c.path.length) {
+    // Whoever stands too close to a smelly one for too long gives up. Someone being served stays.
+    if (c.smell <= 0 && c.x > 0 && c.state !== 'leave' && c.state !== 'arrive' && !claimedBy(room, c)) {
+      const close = smelly.some((x) => Math.hypot(x.x - c.x, x.y - c.y) < 1.7);
+      c.gag = close ? c.gag + dt : Math.max(0, c.gag - dt);
+      if (close && c.gag > 0.5 && !c.bubble) say(c, '🤢 What is that smell?', 2);
+      if (c.gag > 3.5) {
+        s.rep = Math.max(0, s.rep - 1); s.today.lost++; room.touch('rep', 'today');
+        leaveShop(room, c, 'I am out of here! 🤮');
+        continue;
+      }
+    }
+    if (c.state === 'arrive') { if (!c.path.length) enter(room, c); }
+    else if (c.state === 'walk' && !c.path.length) {
       c.state = 'look';
       c.timer = 1.2 + Math.random() * 2;
     } else if (c.state === 'look') {
@@ -294,4 +378,4 @@ const queueView = (room) => queued(room).map((c) => ({
   left: Math.round(c.patience), max: c.maxPatience, claimedBy: claimedBy(room, c),
 }));
 
-module.exports = { tick, spawn, checkout, restock, unpack, dropShelf, layoutChanged, queued, queueView, isReservedCard, reservedOnShelf, claimedBy, appeal };
+module.exports = { tick, spawn, spray, checkout, restock, unpack, dropShelf, layoutChanged, queued, queueView, isReservedCard, reservedOnShelf, claimedBy, appeal };

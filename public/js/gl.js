@@ -27,6 +27,7 @@ const GL = (() => {
     varying vec3 wp; varying vec3 wn; varying vec4 vc; varying vec2 vuv; varying vec2 vm; varying vec4 sp;
     uniform sampler2D tex; uniform sampler2D shadowMap;
     uniform vec3 eye; uniform vec3 sunDir; uniform vec3 lamps[6]; uniform float power; uniform float shadows; uniform float texel;
+    uniform vec3 room; uniform vec3 haze;
     float sunlit() {
       if (shadows < 0.5) return 1.0;
       vec3 q = sp.xyz / sp.w * 0.5 + 0.5;
@@ -43,22 +44,32 @@ const GL = (() => {
       vec3 o = col.rgb;
       if (dot(wn, wn) > 0.1) {
         vec3 n = normalize(wn), v = normalize(eye - wp);
-        vec3 light = mix(vec3(0.25, 0.21, 0.20), vec3(0.40, 0.43, 0.50), n.y * 0.5 + 0.5);
         float sun = sunlit();
-        light += vec3(1.0, 0.92, 0.80) * max(dot(n, sunDir), 0.0) * sun * 0.55;
-        float spec = 0.0;
-        for (int i = 0; i < 6; i++) {
-          vec3 L = lamps[i] - wp;
-          float att = power / (1.0 + dot(L, L) * 0.42);
-          L = normalize(L);
-          light += vec3(1.0, 0.89, 0.70) * max(dot(n, L), 0.0) * att;
-          spec += pow(max(dot(n, normalize(L + v)), 0.0), 40.0) * att;
+        // Anything beyond the shop walls is out in the daylight.
+        bool outdoors = wp.x < -0.03 || wp.z < -0.03 || wp.z > room.z + 0.03 || wp.y > room.y + 0.03;
+        vec3 light; float spec = 0.0;
+        if (outdoors) {
+          light = mix(vec3(0.40, 0.40, 0.44), vec3(0.62, 0.70, 0.86), n.y * 0.5 + 0.5);
+          light += vec3(1.0, 0.91, 0.74) * max(dot(n, sunDir), 0.0) * sun * 0.85 + vec3(0.16, 0.13, 0.10) * max(n.x, 0.0);
+          spec = pow(max(dot(n, normalize(sunDir + v)), 0.0), 40.0) * sun * 0.7;
+        } else {
+          light = mix(vec3(0.25, 0.21, 0.20), vec3(0.40, 0.43, 0.50), n.y * 0.5 + 0.5);
+          light += vec3(1.0, 0.92, 0.80) * max(dot(n, sunDir), 0.0) * sun * 0.55;
+          for (int i = 0; i < 6; i++) {
+            vec3 L = lamps[i] - wp;
+            float att = power / (1.0 + dot(L, L) * 0.42);
+            L = normalize(L);
+            light += vec3(1.0, 0.89, 0.70) * max(dot(n, L), 0.0) * att;
+            spec += pow(max(dot(n, normalize(L + v)), 0.0), 40.0) * att;
+          }
         }
         // Corners near the floor get less light.
         light *= mix(0.68, 1.0, clamp(wp.y * 2.0 + max(n.y, 0.0), 0.0, 1.0));
         float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.12 * vm.x;
         o = col.rgb * light + vec3(spec * vm.x * (0.35 + 0.65 * sun)) + vec3(rim);
         o = mix(o, col.rgb * 1.15, vm.y);
+        // A little summer haze down the street.
+        if (outdoors) o = mix(o, haze, clamp((distance(eye, wp) - 14.0) / 46.0, 0.0, 0.55));
       }
       o = o * (1.0 + o * 0.22) / (1.0 + o * 0.48) * 1.12;
       gl_FragColor = vec4(sqrt(clamp(o, 0.0, 1.0)), col.a);
@@ -295,7 +306,7 @@ const GL = (() => {
     const names = ['p', 'n', 'c', 'uv', 'mt'];
     const prog = program(VS, FS, names);
     main = { prog };
-    for (const u of ['vp', 'model', 'sunM', 'eye', 'sunDir', 'power', 'shadows', 'texel', 'tex', 'shadowMap']) main[u] = gl.getUniformLocation(prog, u);
+    for (const u of ['vp', 'model', 'sunM', 'eye', 'sunDir', 'power', 'shadows', 'texel', 'tex', 'shadowMap', 'room', 'haze']) main[u] = gl.getUniformLocation(prog, u);
     main.lamps = gl.getUniformLocation(prog, 'lamps[0]');
     const sp = program(SVS, SFS, ['p']);
     depth = { prog: sp, sunM: gl.getUniformLocation(sp, 'sunM'), model: gl.getUniformLocation(sp, 'model') };
@@ -339,7 +350,7 @@ const GL = (() => {
   function beginScene(o) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, o.width, o.height);
-    gl.clearColor(0.07, 0.08, 0.12, 1);
+    gl.clearColor(0.55, 0.76, 0.96, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(main.prog);
     useAttribs(5);
@@ -355,6 +366,8 @@ const GL = (() => {
     gl.uniform1f(main.power, o.power);
     gl.uniform1f(main.shadows, lit ? 1 : 0);
     gl.uniform1f(main.texel, 1 / shadowSize);
+    gl.uniform3fv(main.room, o.room);
+    gl.uniform3f(main.haze, 0.45, 0.62, 0.85);
   }
   function draw(mesh, model = IDENT) {
     gl.uniformMatrix4fv(main.model, false, model);

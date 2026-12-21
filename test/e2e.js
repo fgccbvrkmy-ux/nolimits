@@ -136,6 +136,8 @@ const myCards = (d) => state(d, () => Object.values(window.__foil.S.me.cards).re
   assert.equal(invite, `http://127.0.0.1:${port}/?join=${code}`);
   await shot(pc, '01-pc-invite');
   await closeSheet(pc);
+  // Smelly customers come by chance; here one is sent in when the test wants it.
+  room().sinceStinker = -1e9;
   step(`PC created a shop. Code ${code}`);
 
   const phone = await device('iPhone', { ...devices['iPhone 13 landscape'] }, invite.replace(`:${port}/`, `:${link.port}/`));
@@ -239,6 +241,59 @@ const myCards = (d) => state(d, () => Object.values(window.__foil.S.me.cards).re
   await shot(pc, '05-pc-shop-open');
   await shot(phone, '06-phone-shop-open');
   step(`Scanned the goods and took the ${method} payment; PC money went up`);
+
+  // Out of the door into the street and back.
+  // Round the end of the counter first: a tap on the counter would open the till.
+  if (await phone.page.locator('#till:not([hidden])').count()) await press(phone, '#till [aria-label="Close register"]');
+  await walkTo(phone, 1.1, 2.6);
+  await walkTo(phone, 1.3, 6.5);
+  await walkTo(phone, -1.7, 6.5);
+  await until(pc, () => [...window.__foil.S.others.values()][0].x < -1);
+  await state(phone, () => { const S = window.__foil.S; S.turn = null; Object.assign(S.cam, { yaw: Math.atan2(4, -1.5), pitch: -0.05 }); });
+  await sleep(1200);
+  await shot(phone, '06b-phone-outside');
+  await walkTo(phone, 1.5, 6.5);
+  await until(pc, () => [...window.__foil.S.others.values()][0].x > 1);
+  step('Phone walked out into the street and back in; the PC saw it');
+
+  // The shop holds five at a time: send the waiting ones home so the next one fits.
+  room().customers.length = 0; room().touch('queue');
+  room().sinceStinker = 100; room().spawnIn = 0;
+  for (let i = 0; i < 20 && !room().customers.some((c) => c.smell > 0); i++) await sleep(300);
+  room().sinceStinker = -1e9;
+  const smelly = room().customers.find((c) => c.smell > 0);
+  assert(smelly, 'a smelly customer came');
+  Object.assign(smelly, { path: [], x: 3.4, y: 6.5, state: 'look', timer: 600 });
+  await until(pc, () => [...window.__foil.S.customers.values()].some((c) => c.smell && Math.abs(c.x - 3.4) < 0.3));
+  await until(phone, () => [...window.__foil.S.customers.values()].some((c) => c.smell && Math.abs(c.x - 3.4) < 0.3));
+  await state(phone, () => { const S = window.__foil.S; S.turn = null; Object.assign(S.cam, { yaw: Math.atan2(3.4 - S.pos.x, -(6.5 - S.pos.y)), pitch: -0.15 }); });
+  await sleep(500);
+  await shot(phone, '06c-phone-stinky');
+  await hold(phone, 'Spray', 2500);
+  assert(!(smelly.smell > 0), 'the smell is gone on the server');
+  await until(pc, () => ![...window.__foil.S.customers.values()].some((c) => c.smell));
+  step('A smelly customer showed up on both devices; spraying on the phone cleared it for both');
+
+  // A pack straight off the shelf, opened by hand.
+  await walkTo(phone, 5.5, 5.5);
+  const shelfPacks = ember.count, cardsBefore = await myCards(phone), stored = room().s.storage.pack_ember;
+  assert(await state(phone, (id) => window.__foil.aim('shelf', id), ember.id));
+  await press(phone, '#context button:has-text("Open one")');
+  await phone.page.waitForSelector('#tear');
+  await shot(phone, '06d-phone-sealed');
+  await tear(phone);
+  await press(phone, '#flip');
+  await sleep(600);
+  await press(phone, '#flipall');
+  await until(phone, () => window.__foil.S.finalReveal);
+  await sleep(700);
+  await shot(phone, '06e-phone-pull');
+  assert.equal(await myCards(phone), cardsBefore + 5);
+  assert(ember.count < shelfPacks, 'the pack came off the shelf');
+  assert.equal(room().s.storage.pack_ember, stored);
+  await press(phone, '#overlay button.primary');
+  await phone.page.waitForSelector('#overlay', { state: 'hidden' });
+  step('Phone took a pack off the shelf, ripped it open and kept the cards');
 
   const aCards = await myCards(pc);
   await nav(pc, 'Packs');

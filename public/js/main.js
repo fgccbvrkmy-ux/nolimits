@@ -14,7 +14,7 @@
   const S = {
     token: store.get('token'), me: null, shops: [], shop: null, role: null, temporary: false,
     pos: { x: 1.5, y: 6.5 }, face: 1, cam: { yaw: 0.46, pitch: -0.27 }, turn: null, held: null, others: new Map(), customers: new Map(), staff: new Map(), emotes: {}, chat: [], unread: 0,
-    reveal: null, finalReveal: null, watch: null, hidden: new Set(), place: null, path: null, arrive: null, want: session.get(),
+    reveal: null, finalReveal: null, watch: null, hidden: new Set(), place: null, path: null, arrive: null, want: session.get(), mist: [], chase: null, sprayAt: 0,
     join: (params.get('join') || '').replace(/\D/g, '').slice(0, 6), visit: (params.get('visit') || '').toUpperCase().slice(0, 6), ready: false,
   };
   if (S.join || S.visit) S.want = null; // an invitation link always shows the join screen
@@ -89,7 +89,7 @@
     Till.close();
     if (!same) {
       S.held = null; S.turn = null; S.cam = { yaw: 0.46, pitch: -0.27 };
-      S.others.clear(); S.customers.clear(); S.staff.clear(); S.chat = []; S.unread = 0; S.hidden.clear(); S.watch = null; S.finalReveal = null; S.place = null;
+      S.others.clear(); S.customers.clear(); S.staff.clear(); S.chat = []; S.unread = 0; S.hidden.clear(); S.watch = null; S.finalReveal = null; S.place = null; S.mist = []; S.chase = null;
       UI.close();
     }
     S.want = m.role === 'owner' ? { shopId: m.shopId } : { visit: m.shop.visitCode };
@@ -137,7 +137,9 @@
       }
       for (const id of map.keys()) if (!seen.has(id)) map.delete(id);
     };
-    sync(S.customers, m.c, ([, tx, ty, moving, tint, bubble, bag]) => ({ tx, ty, moving, tint, bubble, bag }));
+    // A bell when someone steps in off the street.
+    for (const [id, x] of m.c) { const c = S.customers.get(id); if (c && c.tx < 0 && x >= 0) Sound.chime(); }
+    sync(S.customers, m.c, ([, tx, ty, moving, tint, bubble, bag, smell]) => ({ tx, ty, moving, tint, bubble, bag, smell }));
     sync(S.staff, m.e, ([role, tx, ty, moving, busy]) => ({ tx, ty, moving, role, anim: busy }));
   });
   Net.on('correct', (m) => { S.pos = { x: m.x, y: m.y }; S.path = null; });
@@ -244,7 +246,8 @@
   }
   const findTarget = (kind, id) => Render.targets().find((t) => t.kind === kind && (id === undefined || t.id === id));
   const reach = (t) => (t.kind === 'door' ? 1.3 : World.REACH);
-  const inReach = (t) => World.distToRect(S.pos.x, S.pos.y, t.rect) <= reach(t);
+  // Walls are in the way: from the pavement only the door can be reached.
+  const inReach = (t) => (S.pos.x >= 0 || t.kind === 'door') && World.distToRect(S.pos.x, S.pos.y, t.rect) <= reach(t);
   const busy = () => UI.isOpen() || Till.isOpen() || !$('overlay').hidden || !$('prompt').hidden;
 
   const keys = new Set(), stick = { x: 0, y: 0, id: null };
@@ -282,7 +285,11 @@
   function goUse(t, then = () => use(t)) {
     const act_ = () => { if (t.min) S.turn = facing(centreOf(t)); then(); };
     if (inReach(t)) return act_();
-    const path = World.approach(World.grid(S.shop), S.pos.x, S.pos.y, t.kind === 'door' ? World.DOOR : t.rect);
+    const grid = World.grid(S.shop), rect = t.kind === 'door' ? World.DOOR : t.rect;
+    // From the pavement: in through the door first, then up to the thing.
+    const outside = S.pos.x < 0, from = outside ? World.INSIDE : [S.pos.x, S.pos.y];
+    let path = outside && t.kind === 'door' ? [World.OUTSIDE] : World.approach(grid, from[0], from[1], rect);
+    if (path && outside && t.kind !== 'door') path = [World.OUTSIDE, World.INSIDE, ...path];
     if (path) walk(path, act_);
   }
   const wide = () => innerWidth > innerHeight;
@@ -299,7 +306,7 @@
     };
     const [x, y] = World.CASHIER;
     if (Math.hypot(S.pos.x - x, S.pos.y - y) < 0.5) return serve();
-    const path = World.pathTo(World.grid(S.shop), S.pos.x, S.pos.y, x, y);
+    const path = World.route(World.grid(S.shop), S.pos.x, S.pos.y, x, y);
     if (path) { path.push([x, y]); walk(path, serve); } else goUse(findTarget('counter'), serve);
   }
   function holdCarton(product) {
@@ -308,6 +315,40 @@
     UI.close();
   }
   function putBack() { S.held = null; stopHold(); Sound.pop(); }
+
+  /* ---------- smelly customers ---------- */
+  const stinkers = () => [...S.customers.values()].filter((c) => c.smell && c.x !== undefined);
+  const gap = (c) => Math.hypot(c.x - S.pos.x, c.y - S.pos.y);
+  const sameSide = (c) => (c.x < 0) === (S.pos.x < 0);
+  // The one you could spray from where you stand.
+  const sprayTarget = () => stinkers().filter((c) => sameSide(c) && gap(c) <= 2.4 && (gap(c) < 1 || Math.abs(wrap(heading(c.x - S.pos.x, c.y - S.pos.y) - S.cam.yaw)) < 1.1)).sort((a, b) => gap(a) - gap(b))[0];
+  // A cone of mist from a can held at (x, z), towards (tx, tz).
+  function mist(x, z, tx, tz) {
+    const d = Math.hypot(tx - x, tz - z) || 1, now = performance.now();
+    for (let i = 0; i < 7; i++) {
+      const v = 1.6 + Math.random() * 1.4;
+      S.mist.push({ x, y: 1.36, z, vx: (tx - x) / d * v + (Math.random() - 0.5) * 0.7, vy: (Math.random() - 0.4) * 0.7, vz: (tz - z) / d * v + (Math.random() - 0.5) * 0.7, born: now + i * 25, r: 0 });
+    }
+    if (S.mist.length > 60) S.mist.splice(0, S.mist.length - 60);
+  }
+  function spray(c = sprayTarget()) {
+    if (!c) return;
+    const id = [...S.customers].find(([, v]) => v === c);
+    if (!id) return;
+    S.sprayAt = performance.now();
+    const yaw = heading(c.x - S.pos.x, c.y - S.pos.y);
+    S.turn = { yaw, pitch: Math.max(-0.45, Math.min(0.1, Math.atan2(1.3 - 1.58, Math.max(0.6, gap(c))))) };
+    mist(S.pos.x + Math.sin(yaw) * 0.55 + Math.cos(yaw) * 0.16, S.pos.y - Math.cos(yaw) * 0.55 + Math.sin(yaw) * 0.16, c.x, c.y);
+    Sound.spray();
+    act('spray', { id: id[0] });
+  }
+  // Walk over to a smelly one, then let them have it.
+  function chase(c) {
+    if (S.role !== 'owner') return;
+    if (sameSide(c) && gap(c) <= 2) return spray(c);
+    const path = World.route(World.grid(S.shop), S.pos.x, S.pos.y, c.x, c.y);
+    if (path) { S.chase = c; walk(path, () => { S.chase = null; spray(c); }); }
+  }
   // A few items may be on their way at once, so a slow connection does not slow your hands.
   let placing = 0;
   async function stockOne(id) {
@@ -327,6 +368,9 @@
     if (!first) return UI.open('stock');
     if (await act('unpack')) holdCarton(Object.keys(first.items)[0]);
   }
+  // Rip open one pack: off the shelf you are looking at, or out of storage.
+  const packsInStorage = () => Object.keys(Catalog.SETS).filter((id) => (S.shop.storage['pack_' + id] || 0) > 0);
+  function openOne(set, fixture) { App.openPacks(set, 1, fixture); }
   function use(t) {
     if (S.role === 'visitor') { if (t.kind === 'display') UI.open('display'); return; }
     if (t.kind === 'delivery') unpack();
@@ -345,15 +389,19 @@
     if (S.place) return placeTap(px, py);
     if (Till.isOpen()) return;
     if (UI.isOpen() && (innerWidth < 800 || innerHeight <= 560)) return UI.close();
+    S.chase = null;
+    const smelly = stinkers().filter((c) => { const p = Render.project(c.x, 1.15, c.y); return p.depth > 0.3 && p.depth < 9 && Math.abs(px - p.x) < 24 + 90 / p.depth && Math.abs(py - p.y) < 30 + 190 / p.depth; }).sort((a, b) => gap(a) - gap(b))[0];
+    if (smelly && S.role === 'owner') return chase(smelly);
     const mark = Render.markAt(px, py);
+    if (mark === 'stink' && stinkers().length) return chase(stinkers().sort((a, b) => gap(a) - gap(b))[0]);
     if (mark === 'counter') return goRegister();
     if (mark && findTarget(mark)) return goUse(findTarget(mark));
     const hit = Render.pick(px, py);
     if (hit.target) return hit.target.kind === 'counter' && S.role === 'owner' ? goRegister() : goUse(hit.target);
     if (!hit.ground) return;
     const grid = World.grid(S.shop), p = hit.ground;
-    const path = World.pathTo(grid, S.pos.x, S.pos.y, p.x, p.y);
-    if (path) { if (!World.blocked(grid, p.x, p.y)) { if (path.length) path.pop(); path.push([p.x, p.y]); } walk(path); }
+    const path = World.route(grid, S.pos.x, S.pos.y, p.x, p.y);
+    if (path) { if (p.x >= 0 && !World.blocked(grid, p.x, p.y)) { if (path.length) path.pop(); path.push([p.x, p.y]); } walk(path); }
   }
 
   const canvas = $('world');
@@ -409,7 +457,7 @@
   }
   function stopPlacing() { S.place = null; S.hover = null; $('context').replaceChildren(); contextKey = ''; }
   async function placeTap(px, py) {
-    const hit = Render.pick(px, py), p = hit.ground;
+    const hit = Render.pick(px, py, true), p = hit.ground;
     const x = p && Math.floor(p.x), y = p && Math.floor(p.y);
     if (S.place.item) { if (p && await act('place', { item: S.place.item, x, y })) stopPlacing(); return; }
     if (S.place.id) { if (p && await act('moveFixture', { id: S.place.id, x, y })) { S.place = { id: null }; placingBar(); } return; }
@@ -424,7 +472,7 @@
     const { W, H } = World.size(S.shop), out = [];
     if (f) out.push({ x: f.x, y: f.y, ok: true });
     const layer = item === 'shelf' ? 'solid' : Catalog.DECOR[item].layer;
-    const at = S.hover && Render.pick(S.hover.x, S.hover.y).ground;
+    const at = S.hover && Render.pick(S.hover.x, S.hover.y, true).ground;
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       if (layer === 'wall' && x && y) continue;
       // Only the hovered tile is checked in full; other free tiles are just hinted.
@@ -440,7 +488,7 @@
     stopHold();
     if (!o) return;
     o.fn();
-    if (o.hold) holding = setInterval(() => (options[0] && options[0].hold ? options[0].fn() : stopHold()), 230);
+    if (o.hold) holding = setInterval(() => (options[0] && options[0].label === o.label ? options[0].fn() : stopHold()), 230);
   }
   function stopHold() { clearInterval(holding); holding = null; }
   addEventListener('pointerup', stopHold);
@@ -488,7 +536,18 @@
         for (const t of near) { next = actionsFor(t); if (next.length) break; }
       }
       next = next.slice(0, 1);
+      const smelly = S.role === 'owner' && sprayTarget();
+      if (smelly) next = [{ label: '🧴 Spray (hold)', fn: () => spray(), cls: 'primary', hold: true }];
       if (S.held) next.push({ label: '⬇ Put carton back', fn: putBack, cls: '' });
+      if (S.role === 'owner' && !smelly) {
+        // A pack off the shelf you stand at, out of the carton in your hands, or from storage.
+        const t = seen && inReach(seen) && seen.kind === 'shelf' && S.shop.fixtures.find((f) => f.id === seen.id);
+        const held = S.held && S.held.startsWith('pack_') && S.held.slice(5);
+        const spare = packsInStorage();
+        if (held) next.push({ label: '🎁 Open one', fn: () => openOne(held), cls: 'mini' });
+        else if (!S.held && t && t.count > 0 && String(t.product).startsWith('pack_')) next.push({ label: '🎁 Open one', fn: () => openOne(t.product.slice(5), t.id), cls: 'mini' });
+        else if (!S.held && spare.length && S.pos.x >= 0) next.push({ label: '🎁 Open a pack', fn: () => (spare.length === 1 ? openOne(spare[0]) : UI.open('packs')), cls: 'mini' });
+      }
     }
     options = next;
     const key = next.map((o) => o.label).join('|');
@@ -508,7 +567,8 @@
   function hint() {
     const s = S.shop, el = $('hint');
     let text = '';
-    if (S.role === 'owner' && !busy() && !S.place) {
+    if (S.role === 'owner' && !busy() && !S.place && stinkers().some((c) => c.x > 0)) text = sprayTarget() ? 'Hold 🧴 Spray until the green cloud is gone' : 'Someone smells! Tap them before your customers leave';
+    else if (S.role === 'owner' && !busy() && !S.place) {
       const stocked = s.fixtures.some((f) => f.type === 'shelf' && f.count);
       const space = s.fixtures.some((f) => f.type === 'shelf' && fits(f));
       if (S.held) text = space ? 'Walk to a shelf and hold 📥 to put them in' : 'No shelf has room for this. Put the carton back.';
@@ -568,7 +628,9 @@
       if (!S.path.length) { S.path = null; const then = S.arrive; S.arrive = null; if (then) then(); }
     }
     if (dx || dy) {
-      const [nx, ny] = World.step(grid, S.pos.x, S.pos.y, dx, dy);
+      let [nx, ny] = World.step(grid, S.pos.x, S.pos.y, dx, dy);
+      // A car is solid.
+      if (City.hits(nx, ny) && !City.hits(S.pos.x, S.pos.y)) { nx = S.pos.x; ny = S.pos.y; }
       moving = Math.hypot(nx - S.pos.x, ny - S.pos.y) > 0.001;
       S.pos.x = nx; S.pos.y = ny;
       if (S.path) { S.stuck = moving ? 0 : S.stuck + dt; if (S.stuck > 0.4) S.path = null; }
@@ -579,6 +641,7 @@
       if (Math.abs(dyaw) + Math.abs(dp) < 0.01) S.turn = null;
     }
     if (moving) stepClock += dt * 11;
+    if (S.chase && gap(S.chase) <= 1.6 && sameSide(S.chase)) { const c = S.chase; S.chase = null; S.path = null; S.arrive = null; spray(c); }
 
     const yaw = Math.round(S.cam.yaw * 100) / 100;
     if (now - sentAt > 66 && (moving !== sent.moving || S.held !== sent.hold || Math.abs(wrap(yaw - sent.yaw)) > 0.05 || Math.hypot(S.pos.x - sent.x, S.pos.y - sent.y) > 0.01)) {
@@ -605,14 +668,14 @@
     }
     for (const c of S.customers.values()) {
       smooth(c);
-      if (!c.moving) {
+      if (!c.moving && c.x > 0 && !c.smell) {
         // Waiting people face the counter or the person ahead; browsers face the shelf.
         const shelf = S.shop.fixtures.find((f) => f.type === 'shelf' && World.distToRect(c.x, c.y, World.rectOf(f)) <= 0.7);
         if (Math.abs(c.y - World.QUEUE[0][1]) < 0.15 && c.x < 7) c.tyaw = c.x < 3.1 ? 0 : -Math.PI / 2;
         else if (shelf) c.tyaw = heading(shelf.x + 0.5 - c.x, shelf.y + 0.5 - c.y);
       }
       const tint = c.tint || 0;
-      add({ x: c.x, y: c.y, yaw: c.yaw, moving: c.moving, phase: c.phase, seed: c.seed || (c.seed = Math.floor(c.phase * 99991) + tint * 7), bubble: c.bubble || null, bag: c.bag && c.moving, look: { shirt: SHIRTS[tint % 8], skin: SKINS[(tint * 3 + 1) % 5], hair: HAIRS[(tint * 7 + 2) % 5] } });
+      add({ x: c.x, y: c.y, yaw: c.yaw, moving: c.moving, phase: c.phase, seed: c.seed || (c.seed = Math.floor(c.phase * 99991) + tint * 7), bubble: c.bubble || null, bag: c.bag && c.moving, smell: c.smell, look: { shirt: SHIRTS[tint % 8], skin: SKINS[(tint * 3 + 1) % 5], hair: HAIRS[(tint * 7 + 2) % 5] } });
     }
     for (const e of S.staff.values()) {
       smooth(e);
@@ -626,10 +689,24 @@
       if (S.shop.deliveries.some((d) => d.arrived)) marks.push({ kind: 'delivery', x: 0.5, y: World.DELIVERY.y + 0.5, h: 1.3, text: '📦 UNPACK' });
       else if (S.shop.day === 1 && !S.shop.open && !S.held && !S.shop.fixtures.some((f) => f.type === 'shelf' && f.count)) marks.push({ kind: 'rack', x: 0.2, y: 2, h: 2.2, text: 'START HERE' });
     }
+    if (!seated) for (const c of stinkers()) if (c.x > 0) marks.push({ kind: 'stink', x: c.x, y: c.y, h: 2.3, text: '🤢 STINKY' });
+    // The mist drifts, grows and is gone after half a second or so.
+    S.mist = S.mist.filter((p) => now - p.born < 620);
+    const puffs = [];
+    for (const p of S.mist) {
+      const age = (now - p.born) / 1000;
+      if (age < 0) continue;
+      const slow = (1 - Math.exp(-age * 3)) / 3;
+      puffs.push({ x: p.x + p.vx * slow, y: p.y + p.vy * slow, z: p.z + p.vz * slow, r: 0.025 + age * 0.22 });
+    }
+    // Your friend's spray shows too.
+    for (const o of S.others.values()) if (o.anim === 'spray' && o.x !== null && now - (o.puffed || 0) > 220) { o.puffed = now; mist(o.x + Math.sin(o.yaw || 0) * 0.4, o.y - Math.cos(o.yaw || 0) * 0.4, o.x + Math.sin(o.yaw || 0) * 2, o.y - Math.cos(o.yaw || 0) * 2); }
+    const spraying = now - S.sprayAt < 300;
+    const can = S.role === 'owner' && !seated && !S.held && (now - S.sprayAt < 900 || sprayTarget()) ? { spraying } : null;
     const me = S.me.look;
     const push = S.pushAt && now - S.pushAt < 200 ? (now - S.pushAt) / 200 : 0;
     Render.draw({
-      shop: S.shop, actors, marks, t, moving, items: S.role === 'owner' ? Till.onCounter() : [], ghost: ghost(),
+      shop: S.shop, actors, marks, t, moving, mist: puffs, can, players: [S.pos, ...[...S.others.values()].filter((o) => o.x !== null)], items: S.role === 'owner' ? Till.onCounter() : [], ghost: ghost(),
       camera: { x: S.pos.x, z: S.pos.y, yaw: S.cam.yaw, pitch: S.cam.pitch, shift: viewShift(dt), bob: moving ? Math.sin(stepClock) * 0.025 : 0 },
       held: S.held ? { product: S.held, count: S.shop.storage[S.held] || 0 } : null, push, skin: me.skin, shirt: me.shirt,
       aim: busy() || S.place && !document.pointerLockElement ? null : aim,
@@ -648,7 +725,7 @@
     lookTill,
     unpack: () => { UI.close(); goUse(findTarget('delivery'), unpack); },
     visit: (code) => { if (!code.trim()) return UI.toast('Enter a visit code', 'bad'); S.want = null; request({ t: 'visit', code }, 'entered'); },
-    openPacks: async (set, packs) => { S.finalReveal = null; if (await act('openPacks', { set, packs })) { UI.close(); UI.renderOverlay(); } },
+    openPacks: async (set, packs, fixture) => { S.finalReveal = null; Opener.reset(); if (await act('openPacks', { set, packs, ...(fixture ? { fixture } : {}) })) { UI.close(); UI.renderOverlay(); } },
     startPlacing: (item) => { S.place = { item }; UI.close(); placingBar(); },
     startMoving: () => { S.place = { id: null }; UI.close(); placingBar(); },
   };

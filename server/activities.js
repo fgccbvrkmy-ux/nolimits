@@ -3,19 +3,27 @@
 const C = require('../shared/catalog.js');
 const { rand, uid, fail, rollPack, rollCard, addCard } = require('./model.js');
 const P = require('./progress.js');
+const sim = require('./sim.js');
 
 const nameOf = (room, id) => (room.members.get(id) || {}).name || 'Player';
 const bothOnline = (room) => room.s.members.length === 2 && room.s.members.every((id) => room.conns.has(id));
 
 /* ---------- pack openings ---------- */
-function startReveal(room, type, owners, setId, packs) {
+function startReveal(room, type, owners, setId, packs, shelf) {
   const s = room.s;
   if (!C.SETS[setId]) fail('Unknown set');
   if (!Number.isInteger(packs) || packs < 1 || packs > 5) fail('Choose 1 to 5 packs');
   const key = 'pack_' + setId, need = packs * owners.length;
   if (s.reveals.some((r) => r.owners.some((id) => owners.includes(id)))) fail('Finish the current pack opening first');
-  if ((s.storage[key] || 0) < need) fail(`You need ${need} ${C.SETS[setId].name} packs in storage`);
-  s.storage[key] -= need;
+  if (shelf) {
+    // Packs a customer already holds are not yours to open.
+    if (shelf.count - sim.reservedOnShelf(room, shelf.id) < need) fail('No spare pack on this shelf');
+    shelf.count -= need;
+    room.touch('fixtures');
+  } else {
+    if ((s.storage[key] || 0) < need) fail(`You need ${need} ${C.SETS[setId].name} packs in storage`);
+    s.storage[key] -= need;
+  }
   const cards = {};
   for (const id of owners) cards[id] = Array.from({ length: packs }, () => rollPack(setId)).flat();
   const r = { id: uid(), type, set: setId, owners, n: packs * 5, idx: 0, cards, nextAt: Date.now() + 2000 };

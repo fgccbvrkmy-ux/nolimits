@@ -18,6 +18,7 @@ const unlocked = (room, level, what) => { if (C.levelFor(room.s.xp) < level) fai
 const fixture = (room, id, type) => room.s.fixtures.find((f) => f.id === id && (!type || f.type === type)) || fail('That is not there any more');
 function near(room, me, rect) {
   const l = room.live.get(me.id);
+  if (l && l.x < 0) fail('Go inside the shop first');
   if (!l || W.distToRect(l.x, l.y, rect) > W.REACH) fail('Walk closer first');
 }
 function ownCard(me, key) {
@@ -211,8 +212,16 @@ const owner = {
     if (me.favs[m.card]) delete me.favs[m.card]; else me.favs[m.card] = 1;
     room.markPlayer(me);
   },
+  spray(room, me, m) { sim.spray(room, me, String(m.id)); },
   openPacks(room, me, m) {
-    act.startReveal(room, 'solo', [me.id], String(m.set), m.packs);
+    let shelf = null;
+    if (m.fixture !== undefined) {
+      // A pack taken straight off a shelf.
+      shelf = fixture(room, m.fixture, 'shelf');
+      near(room, me, W.rectOf(shelf));
+      if (shelf.product !== 'pack_' + m.set) fail('There are no such packs on this shelf');
+    }
+    act.startReveal(room, 'solo', [me.id], String(m.set), m.packs, shelf);
     room.animate(me.id, 'cheer');
     room.event(`🎁 ${me.name} is opening packs. Tap to watch!`, 'watch', me.id);
   },

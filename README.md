@@ -26,7 +26,7 @@ Needs Node.js 22.13 or newer. Nothing to install.
     node server.js          # then open http://localhost:3000
 
 ## How to play
-You walk through the shop in first person.
+You walk through the shop and the street in front of it in first person.
 
 1. Enter a name and create a shop. Send your friend the link or the 6-digit code (top bar).
 2. Take a carton from the storage rack on the left wall. Walk to a shelf and hold the green button to put items in.
@@ -35,6 +35,9 @@ You walk through the shop in first person.
 5. Order booster boxes on your phone (Order), carry them in from the door, sell the packs or tear them open.
 6. Together: open packs together, Rare Pull-off, trading, card tournament, compare, challenges, visits.
 7. Build: shelves, decorations, expansions, upgrades, employees.
+8. Go outside: walk out of the door into the street. Cars stop for you.
+9. Some customers smell and drive the others away. Tap them, or stand close and hold 🧴 Spray.
+10. Open packs yourself: from a shelf, from the carton you carry or from storage (🎁), swipe to rip, swipe through the cards.
 
 Phones play **sideways** (landscape): joystick bottom left, action buttons bottom right, menu top right. Held upright, the game asks you to turn the phone (you can still choose to play upright). Android turns itself if the browser allows it; on an iPhone, switch off the rotation lock.
 

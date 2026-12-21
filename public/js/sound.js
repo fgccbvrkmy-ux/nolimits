@@ -34,6 +34,17 @@ const Sound = (() => {
     wrong: () => tone(160, 0, 0.22, 'sawtooth', 0.07),
     kaching: () => { tone(1320, 0, 0.12, 'triangle', 0.1); tone(1760, 0.09, 0.3, 'triangle', 0.1); noise(0.12, 0.06); },
     tear: () => noise(0.4, 0.25),
+    // A hiss from the deodorant can.
+    spray: () => {
+      if (!ctx || muted) return;
+      const len = 0.24, buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * len), ctx.sampleRate), d = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < d.length; i++) { const white = Math.random() * 2 - 1, k = i / d.length; d[i] = (white - last) * 0.5 * Math.min(1, k * 14) * (1 - k); last = white; }
+      const src = ctx.createBufferSource(), g = ctx.createGain();
+      g.gain.value = 0.22; src.buffer = buf; src.connect(g); g.connect(ctx.destination); src.start();
+    },
+    chime: () => { tone(1175, 0, 0.35, 'sine', 0.06); tone(880, 0.16, 0.5, 'sine', 0.06); },
+    swish: () => tone(620, 0, 0.09, 'sine', 0.05, 220),
     // Better cards get a longer, higher fanfare.
     reveal: (rank) => { [523, 659, 784, 1047, 1319].slice(0, 1 + rank).forEach((f, i) => tone(f, i * 0.085, 0.2, 'triangle', 0.09)); },
     get muted() { return muted; },

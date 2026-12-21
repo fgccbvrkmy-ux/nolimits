@@ -126,9 +126,9 @@ class Room {
     l.budget = Math.min(5, l.budget + (now - l.at) / 1000 * W.SPEED * 1.25);
     l.at = now;
     const d = Math.hypot(x - l.x, y - l.y);
-    let ok = d <= l.budget && !W.blocked(this.grid, x, y);
+    let ok = d <= l.budget && !W.blocked(this.grid, x, y) && W.throughDoor(l.x, l.y, x, y);
     const n = Math.ceil(d / 0.1);
-    for (let i = 1; ok && i < n; i++) ok = !W.solidAt(this.grid, Math.floor(l.x + (x - l.x) * i / n), Math.floor(l.y + (y - l.y) * i / n));
+    for (let i = 1; ok && i < n; i++) ok = W.walkable(this.grid, l.x + (x - l.x) * i / n, l.y + (y - l.y) * i / n);
     if (!ok) return conn.send({ t: 'correct', x: l.x, y: l.y });
     l.budget -= d;
     l.x = x;
@@ -158,7 +158,7 @@ class Room {
 
   sendPositions(now) {
     const p = [...this.conns.keys()].map((id) => { const l = this.live.get(id); return [id, r2(l.x), r2(l.y), l.moving ? 1 : 0, l.face, l.animUntil > now ? l.anim : 0, l.yaw || 0, l.hold || 0]; });
-    const c = this.customers.map((x) => [x.id, r2(x.x), r2(x.y), x.moving ? 1 : 0, x.tint, x.bubble || 0, x.basket.reduce((n, i) => n + i.qty, 0)]);
+    const c = this.customers.map((x) => [x.id, r2(x.x), r2(x.y), x.moving ? 1 : 0, x.tint, x.bubble || 0, x.basket.reduce((n, i) => n + i.qty, 0), x.smell > 0 ? 1 : 0]);
     const e = Object.values(this.staff).map((x) => [x.role, r2(x.x), r2(x.y), x.moving ? 1 : 0, x.busyUntil > now ? 1 : 0]);
     const msg = JSON.stringify({ t: 'pos', p, c, e });
     if (msg === this.lastPos) return;
