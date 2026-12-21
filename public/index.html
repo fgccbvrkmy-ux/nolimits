@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#171a34">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>Foil &amp; Friends · Co-op Card Shop</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <canvas id="world" aria-label="Your card shop"></canvas>
+  <header id="hud" hidden></header>
+  <div id="context"></div>
+  <div id="joystick" hidden><div id="knob"></div></div>
+  <nav id="nav" hidden></nav>
+  <section id="sheet" hidden></section>
+  <div id="overlay" hidden></div>
+  <div id="prompt" hidden></div>
+  <main id="home"></main>
+  <div id="toasts" aria-live="polite"></div>
+  <div id="netbar" hidden></div>
+  <script src="/shared/catalog.js"></script>
+  <script src="/shared/world.js"></script>
+  <script src="/js/net.js"></script>
+  <script src="/js/cardart.js"></script>
+  <script src="/js/render.js"></script>
+  <script src="/js/ui.js"></script>
+  <script src="/js/main.js"></script>
+</body>
+</html>

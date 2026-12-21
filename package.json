@@ -1,0 +1,12 @@
+{
+  "name": "foil-and-friends",
+  "version": "1.0.0",
+  "description": "Online co-op card shop simulator for two players",
+  "private": true,
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning server.js",
+    "test": "node --no-warnings --test --test-concurrency=1 test/multiplayer.test.js test/features.test.js",
+    "test:e2e": "node --no-warnings test/e2e.js"
+  },
+  "engines": { "node": ">=22.13" }
+}

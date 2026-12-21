@@ -1,0 +1,21 @@
+# Render Blueprint: New > Blueprint, pick this repository, fill in the two Upstash values.
+services:
+  - type: web
+    name: foil-and-friends
+    runtime: node
+    branch: card-shop
+    plan: free
+    region: frankfurt
+    buildCommand: echo "nothing to build"
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: TRUST_PROXY
+        value: "1"
+      # Free Render servers forget local files, so saves go to a free Upstash Redis database.
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
