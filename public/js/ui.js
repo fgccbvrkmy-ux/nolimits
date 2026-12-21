@@ -75,7 +75,7 @@ const UI = (() => {
   }
 
   panels.stock = {
-    deps: ['storage', 'money', 'prices', 'deliveries', 'xp', 'today', 'rep'], title: () => 'Stock & prices',
+    deps: ['storage', 'money', 'prices', 'deliveries', 'xp', 'today', 'rep'], title: () => 'Order & prices',
     body: () => {
       const s = S.shop;
       return [
@@ -93,20 +93,35 @@ const UI = (() => {
     },
   };
 
+  panels.rack = {
+    deps: ['storage'], title: () => 'Storage',
+    body: () => {
+      const have = Object.entries(C.PRODUCTS).filter(([id]) => S.shop.storage[id] > 0);
+      return [
+        h('p', { class: 'dim' }, 'Take a carton, carry it to a shelf and put the items in by hand.'),
+        have.map(([id, p]) => h('button', { type: 'button', class: 'good', 'data-carton': id, style: 'width:100%;margin-bottom:8px', on: { click: () => App.hold(id) } }, `📦 ${p.name} (${S.shop.storage[id]})`)),
+        !have.length && h('p', {}, 'Storage is empty.'),
+        S.held && btn('⬇ Put my carton back', () => { App.putBack(); close(); }, { class: 'small', style: 'width:100%;margin-bottom:8px' }),
+        btn('📱 Order more', () => open('stock'), { style: 'width:100%' }),
+      ];
+    },
+  };
+
   panels.shelf = {
-    deps: ['fixtures', 'storage', 'prices', 'xp', 'upgrades'], title: () => 'Shelf',
+    deps: ['fixtures', 'storage', 'prices', 'xp', 'upgrades'], title: () => 'Shelf & price',
     body: ({ id }) => {
       const s = S.shop, f = s.fixtures.find((x) => x.id === id);
       if (!f) return null;
-      const cap = C.SHELF_CAPACITY[s.upgrades.shelves], p = C.PRODUCTS[f.product];
+      const cap = C.SHELF_CAPACITY[s.upgrades.shelves], p = f.product && C.PRODUCTS[f.product];
+      if (!p) return [h('p', {}, 'This shelf is empty. Take any carton from storage and put items on it.'), btn('📱 Order stock', () => open('stock'), { style: 'width:100%' })];
+      const stored = s.storage[f.product] || 0;
       return [
-        p && h('div', { class: 'box' },
+        h('div', { class: 'box' },
           h('div', { class: 'row' }, h('b', { class: 'grow' }, p.name), h('span', {}, `${f.count} / ${cap}`)), meter(f.count, cap, p.color),
-          h('p', { class: 'dim' }, `${s.storage[f.product] || 0} more in storage`),
-          h('div', { class: 'row' }, btn('📥 Restock', () => act('restock', { fixture: id }), { class: 'good grow', disabled: !s.storage[f.product] || f.count >= cap }), btn('Order more', () => open('stock'), { class: 'small' })),
-          h('div', { class: 'row', style: 'margin-top:8px' }, h('span', { class: 'dim grow' }, `Price (market $${p.market})`), stepper(s.prices[f.product], (v) => act('price', { product: f.product, price: v })))),
-        h('h3', {}, p ? 'Change product' : 'What goes on this shelf?'),
-        h('div', { class: 'row wrap' }, Object.entries(C.PRODUCTS).filter(([, x]) => x.level <= level()).map(([key, x]) => btn(`${x.name} (${s.storage[key] || 0})`, () => act('assign', { fixture: id, product: key }), { class: 'small' + (f.product === key ? ' on' : '') }))),
+          h('p', { class: 'dim' }, `${stored} more in storage`),
+          h('div', { class: 'row' }, h('span', { class: 'dim grow' }, `Price (market $${p.market})`), stepper(s.prices[f.product], (v) => act('price', { product: f.product, price: v })))),
+        btn(`📦 Carry ${p.name}`, () => App.hold(f.product), { class: 'good', style: 'width:100%;margin-bottom:8px', disabled: !stored || f.count >= cap }),
+        btn('📤 Take everything off', () => act('clear', { fixture: id }), { class: 'small', style: 'width:100%' }),
       ];
     },
   };
@@ -117,10 +132,12 @@ const UI = (() => {
   panels.counter = {
     deps: ['queue', 'today', 'open', 'money'], title: () => 'Cash register',
     body: () => {
-      const s = S.shop, front = s.queue.find((q) => !q.wish);
+      const s = S.shop, front = s.queue.find((q) => !q.wish && (!q.claimedBy || q.claimedBy === S.me.id));
+      const friendServes = !front && s.queue.some((q) => !q.wish);
       return [
         h('div', { class: 'box row' }, h('div', { class: 'grow' }, h('b', {}, `Today: $${s.today.revenue}`), h('div', { class: 'dim' }, `${s.today.served} customers served`)), btn(s.open ? 'Close shop' : 'Open shop', () => act('setOpen', { open: !s.open }), { class: s.open ? 'bad' : 'good' })),
-        front && btn(`💵 Ring up ${front.name} · $${front.total}`, () => act('ringup'), { class: 'primary', style: 'width:100%;margin-bottom:8px;font-size:18px' }),
+        front && btn(`💵 Serve ${front.name} · $${front.total}`, () => App.register(), { class: 'primary', style: 'width:100%;margin-bottom:8px;font-size:18px' }),
+        friendServes && h('p', { class: 'dim' }, 'Your friend is at the register.'),
         !s.queue.length && h('p', { class: 'dim' }, s.open ? 'Nobody is waiting yet. Customers bring their items here.' : 'The shop is closed. Stock the shelves, then open up.'),
         s.queue.map((q) => h('div', { class: 'box' },
           h('div', { class: 'row' }, h('b', { class: 'grow' }, q.name), h('b', {}, q.wish ? `offers $${q.wish.offer}` : `$${q.total}`)),
@@ -326,6 +343,7 @@ const UI = (() => {
         h('div', { class: 'box' }, h('b', {}, 'Play on another phone or PC'), h('p', { class: 'dim' }, 'Your player link brings your binder and shop with you. Keep it private: anyone with it can play as you.'), btn('Copy my player link', () => copy(`${location.origin}/#key=${S.token}`), { class: 'small' })),
         h('div', { class: 'row' }, name, btn('Rename', () => { name.blur(); act('rename', { name: name.value }); })),
         h('div', { class: 'row wrap', style: 'margin-top:10px' },
+          btn(Sound.muted ? '🔇 Sound off' : '🔊 Sound on', () => { Sound.toggle(); renderSheet(true); }, { class: 'small', id: 'sound' }),
           btn('New invite code', () => { if (confirm('The old code and link stop working. Continue?')) act('newCode'); }, { class: 'small' }),
           friend && s.owner === S.me.id && btn(`Remove ${friend.name}`, () => { if (confirm(`Remove ${friend.name} from this shop?`)) act('removePartner'); }, { class: 'small bad' }),
           btn('Main menu', () => App.leave(), { class: 'small ghost' })),
@@ -370,18 +388,18 @@ const UI = (() => {
       btn(`💰 $${s.money}`, () => open('log'), { class: 'pill', id: 'money' }),
       h('button', { class: 'pill', type: 'button', on: { click: () => open('together') } }, `⭐ ${lv}`, h('span', { class: 'bar' }, h('i', { style: `width:${((s.xp - C.xpFor(lv)) / (C.xpFor(lv + 1) - C.xpFor(lv))) * 100}%` }))),
       btn(s.open ? '🟢 Open' : '🔴 Closed', () => act('setOpen', { open: !s.open }), { class: 'pill', id: 'opensign' }),
-      h('button', { class: 'pill', type: 'button', id: 'friend', on: { click: () => open('invite') } }, friend ? [h('span', { class: 'dot' + (friend.online ? ' on' : '') }), friend.name] : '➕ Invite friend'),
+      h('button', { class: 'pill', type: 'button', id: 'friend', on: { click: () => open('invite') } }, friend ? [h('span', { class: 'dot' + (friend.online ? ' on' : '') }), friend.name] : '➕ Invite'),
       btn('☰', () => open('invite'), { class: 'pill', 'aria-label': 'Menu' }));
   }
   function nav() {
     const el = $('nav');
     if (!S.shop) { el.hidden = true; return; }
     el.hidden = false;
-    const item = (icon, label, fn, badge) => h('button', { type: 'button', 'data-nav': label, on: { click: fn } }, h('b', {}, icon), label, badge ? h('span', { class: 'badge' }, badge) : null);
+    const item = (icon, label, fn, badge) => h('button', { type: 'button', 'data-nav': label, on: { click: fn } }, h('b', {}, icon), label === 'Stock' ? 'Order' : label, badge ? h('span', { class: 'badge' }, badge) : null);
     const toggle = (name) => () => (sheet && sheet.name === name ? close() : open(name));
     el.replaceChildren(...(S.role === 'visitor'
       ? [item('🃏', 'Cards', toggle('display')), item('📊', 'Compare', toggle('compare')), item('💬', 'Chat', toggle('chat'), S.unread), item('🚪', 'Leave', () => App.leave())]
-      : [item('📦', 'Stock', toggle('stock'), (S.shop.deliveries || []).filter((d) => d.arrived).length), item('📒', 'Binder', toggle('binder')), item('🎁', 'Packs', toggle('packs')), item('🤝', 'Together', toggle('together')), item('🔨', 'Build', toggle('build')), item('💬', 'Chat', toggle('chat'), S.unread)]));
+      : [item('📱', 'Stock', toggle('stock'), (S.shop.deliveries || []).filter((d) => d.arrived).length), item('📒', 'Binder', toggle('binder')), item('🎁', 'Packs', toggle('packs')), item('🤝', 'Together', toggle('together')), item('🔨', 'Build', toggle('build')), item('💬', 'Chat', toggle('chat'), S.unread)]));
   }
 
   /* ---------- pack reveal, trade and tournament screens ---------- */
@@ -391,15 +409,36 @@ const UI = (() => {
     return (S.shop.reveals || []).find((r) => (r.owners.includes(S.me.id) && !S.hidden.has(r.id)) || r.id === S.watch) || null;
   }
 
+  const torn = new Set();
+  function sealed(r) {
+    const color = C.PRODUCTS['pack_' + r.set].color;
+    const pack = h('button', { type: 'button', class: 'pack', id: 'tear', style: `--pack:${color}`, 'aria-label': 'Tear the pack open', on: { click: () => {
+      if (pack.classList.contains('ripping')) return;
+      pack.classList.add('ripping');
+      Sound.tear();
+      setTimeout(() => { torn.add(r.id); renderOverlay(); act('flip', { id: r.id }); }, 450);
+    } } }, h('span', { class: 'lid' }), h('b', {}, C.SETS[r.set].name), h('span', { class: 'star' }, '✦'), h('small', {}, 'BOOSTER · 5 CARDS'));
+    return [
+      h('h2', {}, `Opening ${C.SETS[r.set].name}`),
+      pack,
+      h('p', { style: 'text-align:center;font-weight:800' }, 'Tap the pack to tear it open'),
+      h('div', { class: 'row', style: 'justify-content:center' }, btn('Later', () => { S.hidden.add(r.id); renderOverlay(); }, { class: 'ghost' })),
+    ];
+  }
+
   function revealScreen(r) {
     const mine = r.owners.includes(S.me.id);
+    if (mine && r.type === 'solo' && r.idx === 0 && !r.done && !torn.has(r.id)) return sealed(r);
     const title = r.done && r.type === 'pulloff' ? (r.winner ? (r.winner === S.me.id ? '🏆 You win the Pull-off!' : `${r.names[r.winner]} wins the Pull-off`) : '🤝 A draw!')
       : r.type === 'party' ? '👯 Pack party' : r.type === 'pulloff' ? '🔥 Rare Pull-off' : mine ? `Opening ${C.SETS[r.set].name}` : `Watching ${r.names[r.owners[0]]} open packs`;
+    const canFlip = mine && r.type !== 'pulloff' && !r.done;
     const column = (id) => {
       const cards = r.rows[id], last = cards[cards.length - 1];
+      const shine = last ? C.card(last).rank : 0;
       return h('div', { 'data-owner': id },
         h('b', {}, id === S.me.id ? 'You' : r.names[id]), h('div', { class: 'dim' }, `${cards.length}/${r.n} · $${cardValue(cards)}`),
-        h('div', { class: 'big', style: 'margin-top:6px' }, last ? CardArt.el(last, { cls: r.done ? '' : 'flipin' }) : h('div', { class: 'back' }, '🎴')),
+        // Tapping the card in your hand turns up the next one.
+        h('div', { class: 'big' + (shine >= 2 ? ' glow g' + shine : ''), style: 'margin-top:6px', on: canFlip && id === S.me.id ? { click: () => act('flip', { id: r.id }) } : {} }, last ? CardArt.el(last, { cls: r.done ? '' : 'flipin' }) : h('div', { class: 'back' }, '🎴')),
         h('div', { class: 'strip' }, cards.slice(0, -1).map((k) => CardArt.el(k))));
     };
     const dismiss = () => { if (r.done) S.finalReveal = null; else S.hidden.add(r.id); S.watch = null; renderOverlay(); };
@@ -413,6 +452,15 @@ const UI = (() => {
           r.type === 'pulloff' && h('span', { class: 'dim' }, 'Cards flip on their own…'),
           btn(mine ? 'Later' : 'Stop watching', dismiss, { class: 'ghost' })]),
     ];
+  }
+
+  // A sound for every new card, louder for rarer ones.
+  let heard = { id: null, n: 0 };
+  function announce(r) {
+    const rows = r.owners.map((id) => r.rows[id]), n = rows.reduce((a, x) => a + x.length, 0);
+    if (heard.id !== r.id) heard = { id: r.id, n: 0 };
+    if (n > heard.n) Sound.reveal(Math.max(...rows.map((x) => (x.length ? C.card(x[x.length - 1]).rank : 0))));
+    heard.n = n;
   }
 
   let tradeFilter = 'value';
@@ -474,7 +522,7 @@ const UI = (() => {
     let content = null, kind = '';
     if (S.shop && S.role !== 'visitor') {
       const r = currentReveal(), a = S.shop.activity;
-      if (r) { content = revealScreen(r); kind = 'reveal' + r.id; }
+      if (r) { content = revealScreen(r); kind = 'reveal' + r.id; announce(r); }
       else if (a && a.status === 'active' && a.ids.includes(S.me.id)) { content = a.type === 'trade' ? tradeScreen(a) : tourneyScreen(a); kind = a.type + a.id; }
     }
     if (!content) { el.hidden = true; el.replaceChildren(); return; }

@@ -1,263 +1,860 @@
 'use strict';
-// Isometric drawing of the shop, people and overlays.
+// The shop seen through your own eyes. World x/z are the floor tiles, y is height in metres.
 const Render = (() => {
-  const TW = 32, TH = 16, WALL = 74;
-  let cv, ctx, width = 0, height = 0, dpr = 1, zoom = 1, camX = 0, camY = 0, placed = false;
-  const iso = (x, y, z = 0) => [(x - y) * TW, (x + y) * TH - z];
+  const EYE = 1.58, CEIL = 3.1, TAU = Math.PI * 2;
+  const SUN = (() => { const v = [0.36, 0.86, 0.34], l = Math.hypot(...v); return v.map((x) => x / l); })();
+  let cv, lay, ctx, width = 0, height = 0, dpr = 1, maxDpr = 2, fovY = 1;
+  let eye = [0, EYE, 0], fwd = [0, 0, -1], right = [1, 0, 0], up = [0, 1, 0], shift = 0;
+  let roomW = 10, roomH = 10, sunM = null, lampSpots = [], targets = [], marksShown = [], ok = true;
+  let slow = { since: 0, frames: 0, fixed: false };
 
-  function init(canvas) { cv = canvas; ctx = cv.getContext('2d'); resize(); addEventListener('resize', resize); }
+  function init(canvas, labels) {
+    cv = canvas; lay = labels; ctx = lay.getContext('2d');
+    ok = GL.init(cv);
+    resize();
+    addEventListener('resize', resize);
+    addEventListener('orientationchange', () => setTimeout(resize, 350));
+    return ok;
+  }
   function resize() {
-    dpr = Math.min(2, window.devicePixelRatio || 1);
+    // Phones have very fine screens; drawing every dot of them costs battery for little gain.
+    dpr = Math.min(maxDpr, window.devicePixelRatio || 1, Math.min(innerWidth, innerHeight) < 600 ? 1.75 : 2);
     width = innerWidth; height = innerHeight;
-    cv.width = width * dpr; cv.height = height * dpr;
-    zoom = Math.max(0.85, Math.min(1.75, Math.min(width, height) / 440));
+    for (const c of [cv, lay]) { c.width = Math.round(width * dpr); c.height = Math.round(height * dpr); }
+    const a = width / height;
+    // Landscape sees about 90 degrees sideways; an upright phone gets a taller view.
+    fovY = a >= 1 ? Math.min(1.05, Math.max(0.86, 2 * Math.atan(1 / a))) : 1.4;
+  }
+  // 2 = everything, 1 = no shadows, 0 = no shadows and fewer pixels. Without a number it adapts by itself.
+  function quality(level) {
+    slow.fixed = level !== undefined;
+    if (level === undefined) return;
+    GL.shadows(level >= 2);
+    maxDpr = level >= 1 ? 2 : 1;
+    resize();
+  }
+  function adapt(now) {
+    if (slow.fixed) return;
+    if (!slow.since) { slow.since = now; slow.frames = 0; return; }
+    slow.frames++;
+    const span = now - slow.since;
+    if (span < 3000) return;
+    const fps = slow.frames * 1000 / span;
+    slow.since = now; slow.frames = 0;
+    if (document.hidden || fps > 26 || fps < 1) return;
+    if (GL.hasShadows()) GL.shadows(false); else if (maxDpr > 1) { maxDpr = 1; resize(); }
   }
 
-  function poly(pts, fill, stroke) {
-    ctx.beginPath();
-    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-    ctx.closePath();
-    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
-    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+  /* ---------- painted textures ---------- */
+  const font = (px, weight = 900) => `${weight} ${px}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  // The same "random" numbers every time, so textures do not change between visits.
+  const seeded = (seed) => () => { seed = (seed * 16807 + 11) % 2147483647; return seed / 2147483647; };
+  function noise(g, w, h, n, alpha, seed = 5) {
+    const r = seeded(seed);
+    for (let i = 0; i < n; i++) { g.fillStyle = r() < 0.5 ? `rgba(0,0,0,${alpha})` : `rgba(255,255,255,${alpha})`; g.fillRect(r() * w, r() * h, 1 + r() * 2, 1 + r() * 2); }
   }
-  const quadL = (Y, x0, x1, z0, z1) => [iso(x0, Y, z0), iso(x1, Y, z0), iso(x1, Y, z1), iso(x0, Y, z1)];
-  const quadR = (X, y0, y1, z0, z1) => [iso(X, y0, z0), iso(X, y1, z0), iso(X, y1, z1), iso(X, y0, z1)];
-  const quadT = (x0, y0, x1, y1, z) => [iso(x0, y0, z), iso(x1, y0, z), iso(x1, y1, z), iso(x0, y1, z)];
-  function box(x, y, w, d, h, top, left, right, z = 0) {
-    poly(quadL(y + d, x, x + w, z, z + h), left);
-    poly(quadR(x + w, y, y + d, z, z + h), right);
-    poly(quadT(x, y, x + w, y + d, z + h), top);
+  function rounded(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+
+  const T = {
+    floor: () => GL.texture('floor', 512, 512, (g) => {
+      const r = seeded(77);
+      for (let row = 0; row < 12; row++) {
+        const y = row * 512 / 12, h = 512 / 12;
+        let x = -r() * 300;
+        while (x < 512) {
+          const len = 190 + r() * 200, base = ['#c49a6c', '#b98d60', '#cda577', '#b4875a', '#c19467'][Math.floor(r() * 5)];
+          for (const off of [0, 512]) {
+            g.save(); g.beginPath(); g.rect(x + off, y, len, h); g.clip();
+            g.fillStyle = base; g.fillRect(x + off, y, len, h);
+            const s = seeded(Math.floor(r() * 1e6) + 3);
+            for (let i = 0; i < 16; i++) {
+              g.strokeStyle = `rgba(95,58,28,${0.07 + s() * 0.14})`; g.lineWidth = 0.6 + s() * 1.8;
+              const gy = y + s() * h, amp = s() * 5;
+              g.beginPath(); g.moveTo(x + off, gy);
+              g.bezierCurveTo(x + off + len * 0.3, gy + amp, x + off + len * 0.6, gy - amp, x + off + len, gy + s() * 4 - 2);
+              g.stroke();
+            }
+            if (s() < 0.25) { g.fillStyle = 'rgba(80,45,20,.35)'; g.beginPath(); g.ellipse(x + off + s() * len, y + h / 2, 7, 3.5, 0, 0, TAU); g.fill(); }
+            g.restore();
+          }
+          g.fillStyle = 'rgba(50,28,12,.5)'; g.fillRect(x, y, 2, h);
+          x += len;
+        }
+        g.fillStyle = 'rgba(50,28,12,.45)'; g.fillRect(0, y, 512, 1.6);
+      }
+    }, true),
+    plaster: () => GL.texture('plaster', 256, 256, (g) => { g.fillStyle = '#f4f4f4'; g.fillRect(0, 0, 256, 256); noise(g, 256, 256, 2600, 0.035); }, true),
+    ceiling: () => GL.texture('ceiling', 256, 256, (g) => {
+      g.fillStyle = '#e9e8e4'; g.fillRect(0, 0, 256, 256); noise(g, 256, 256, 1800, 0.05, 9);
+      g.fillStyle = '#b9b7b0'; g.fillRect(0, 0, 256, 4); g.fillRect(0, 0, 4, 256); g.fillRect(0, 126, 256, 3); g.fillRect(126, 0, 3, 256);
+    }, true),
+    street: (v) => GL.texture('street' + v, 512, 384, (g) => {
+      const r = seeded(31 + v * 101);
+      const sky = g.createLinearGradient(0, 0, 0, 260);
+      sky.addColorStop(0, '#77b7ee'); sky.addColorStop(1, '#dff0fb');
+      g.fillStyle = sky; g.fillRect(0, 0, 512, 384);
+      g.fillStyle = '#ffffffcc';
+      for (let i = 0; i < 4; i++) { const x = r() * 512, y = 20 + r() * 60; for (let j = 0; j < 5; j++) { g.beginPath(); g.arc(x + j * 16, y + r() * 8, 10 + r() * 14, 0, TAU); g.fill(); } }
+      for (let x = -20; x < 512;) {
+        const w = 90 + r() * 80, h = 110 + r() * 130, col = ['#c96f55', '#d9b38c', '#8fa3b8', '#e3d7c3', '#a9c1a0'][Math.floor(r() * 5)];
+        g.fillStyle = col; g.fillRect(x, 270 - h, w, h);
+        g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(x, 270 - h, w, 7);
+        for (let wy = 270 - h + 18; wy < 205; wy += 34) for (let wx = x + 12; wx < x + w - 24; wx += 30) { g.fillStyle = '#3d556e'; g.fillRect(wx, wy, 18, 22); g.fillStyle = 'rgba(255,255,255,.35)'; g.fillRect(wx + 2, wy + 2, 6, 18); }
+        const awn = ['#c0392b', '#2471a3', '#1e8449'][Math.floor(r() * 3)];
+        g.fillStyle = '#2b3440'; g.fillRect(x + 10, 228, w - 20, 42);
+        g.fillStyle = awn; g.fillRect(x + 6, 214, w - 12, 16);
+        x += w + 4;
+      }
+      g.fillStyle = '#b9b6ae'; g.fillRect(0, 270, 512, 40);
+      g.fillStyle = '#54565c'; g.fillRect(0, 310, 512, 74);
+      g.fillStyle = '#e8e4d0'; for (let x = 10; x < 512; x += 90) g.fillRect(x, 345, 46, 7);
+      const cx = 60 + r() * 300;
+      g.fillStyle = ['#d64541', '#2e86de', '#f1c40f'][v % 3]; rounded(g, cx, 300, 130, 34, 12); g.fill(); rounded(g, cx + 28, 280, 66, 30, 12); g.fill();
+      g.fillStyle = '#cfe6f5'; g.fillRect(cx + 34, 286, 26, 18); g.fillRect(cx + 64, 286, 24, 18);
+      g.fillStyle = '#1c1d22'; for (const w of [28, 100]) { g.beginPath(); g.arc(cx + w, 334, 14, 0, TAU); g.fill(); }
+      const tx = 380 + r() * 80;
+      g.fillStyle = '#6b4a2e'; g.fillRect(tx, 200, 9, 92);
+      for (let i = 0; i < 26; i++) { g.fillStyle = ['#3e8e41', '#4fa552', '#347a38'][i % 3]; g.beginPath(); g.arc(tx + 4 + (r() - 0.5) * 70, 185 + (r() - 0.5) * 60, 14 + r() * 10, 0, TAU); g.fill(); }
+    }),
+    pegboard: () => GL.texture('pegboard', 128, 128, (g) => {
+      g.fillStyle = '#e7e5de'; g.fillRect(0, 0, 128, 128);
+      g.fillStyle = '#9d9a90'; for (let x = 8; x < 128; x += 16) for (let y = 8; y < 128; y += 16) { g.beginPath(); g.arc(x, y, 2.6, 0, TAU); g.fill(); }
+    }),
+    cardboard: () => GL.texture('cardboard', 256, 256, (g) => {
+      g.fillStyle = '#c99b66'; g.fillRect(0, 0, 256, 256); noise(g, 256, 256, 2400, 0.07, 3);
+      g.fillStyle = 'rgba(245,232,200,.75)'; g.fillRect(104, 0, 48, 256);
+      g.strokeStyle = 'rgba(90,60,30,.4)'; g.lineWidth = 5; g.strokeRect(2, 2, 252, 252);
+    }),
+    label: (id, n) => GL.texture(`label:${id}:${n}`, 256, 160, (g) => {
+      const p = Catalog.PRODUCTS[id];
+      g.fillStyle = '#c99b66'; g.fillRect(0, 0, 256, 160); noise(g, 256, 160, 900, 0.07, 3);
+      g.fillStyle = '#fbf7ec'; rounded(g, 16, 18, 224, 124, 8); g.fill();
+      g.fillStyle = p.color; g.fillRect(16, 18, 224, 26);
+      g.fillStyle = '#221a12'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = font(25); g.fillText(p.name, 128, 74, 208);
+      g.font = font(34); g.fillText(n ? `× ${n}` : '', 128, 114);
+    }),
+    // Packaging, with one of the set's own creatures on the front.
+    pack: (id) => GL.texture('pack:' + id, 256, 384, (g) => {
+      const p = Catalog.PRODUCTS[id], set = id.startsWith('pack_') ? id.slice(5) : null;
+      const bg = g.createLinearGradient(0, 0, 256, 384);
+      bg.addColorStop(0, p.color); bg.addColorStop(0.55, '#2a2c5e'); bg.addColorStop(1, p.color);
+      g.fillStyle = bg; g.fillRect(0, 0, 256, 384);
+      g.fillStyle = 'rgba(255,255,255,.13)';
+      for (let i = 0; i < 14; i++) { g.beginPath(); g.moveTo(128, 214); g.arc(128, 214, 320, i * TAU / 14, i * TAU / 14 + 0.2); g.fill(); }
+      const art = CardArt.art(Catalog.card(set ? `${set}-${set === 'star' ? 23 : 24}` : { sleeves: 'tide-12', deckbox: 'ember-20', playmat: 'star-22', plush: 'leaf-1' }[id] || 'ember-24'));
+      g.save(); rounded(g, 26, 112, 204, 196, 18); g.clip(); g.drawImage(art, 26, 112, 204, 196); g.restore();
+      g.strokeStyle = '#ffe28a'; g.lineWidth = 5; rounded(g, 26, 112, 204, 196, 18); g.stroke();
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+      const words = p.name.replace(' packs', '').split(' ');
+      words.forEach((word, i) => {
+        g.font = font(set ? 46 : 38); g.strokeStyle = '#1b1240'; g.lineWidth = 9;
+        const y = (words.length > 1 ? 40 : 62) + i * 46;
+        g.strokeText(word.toUpperCase(), 128, y, 232); g.fillStyle = '#fff3b0'; g.fillText(word.toUpperCase(), 128, y, 232);
+      });
+      g.fillStyle = '#ffffff'; g.font = font(24, 800);
+      g.fillText(set ? 'BOOSTER · 5 CARDS' : 'FOIL & FRIENDS', 128, 340, 232);
+      const shine = g.createLinearGradient(0, 0, 256, 200);
+      shine.addColorStop(0.3, 'rgba(255,255,255,0)'); shine.addColorStop(0.45, 'rgba(255,255,255,.22)'); shine.addColorStop(0.6, 'rgba(255,255,255,0)');
+      g.fillStyle = shine; g.fillRect(0, 0, 256, 384);
+    }),
+    card: (key) => GL.texture('card:' + key, 180, 252, (g) => CardArt.face(g, Catalog.card(key), 180, 252)),
+    sign: (text, bg, fg, w = 512, h = 128, sub = '') => GL.texture(`sign:${text}:${sub}:${bg}:${w}:${h}`, w, h, (g) => {
+      g.fillStyle = bg; g.fillRect(0, 0, w, h);
+      g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = font(h * (sub ? 0.44 : 0.58)); g.fillText(text, w / 2, h * (sub ? 0.38 : 0.54), w * 0.92);
+      if (sub) { g.font = font(h * 0.26, 800); g.fillText(sub, w / 2, h * 0.77, w * 0.92); }
+    }),
+    tag: (price, name, empty) => GL.texture(`tag:${price}:${name}:${empty}`, 256, 128, (g) => {
+      g.fillStyle = empty ? '#ffd7db' : '#fffaf0'; g.fillRect(0, 0, 256, 128);
+      g.fillStyle = empty ? '#c0392b' : '#e8b53a'; g.fillRect(0, 0, 256, 14);
+      g.fillStyle = '#1d1b2c'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = font(56); g.fillText(price, 128, 58, 240);
+      g.font = font(24, 800); g.fillText(name, 128, 104, 240);
+    }),
+    screen: (stars) => GL.texture('screen' + stars, 256, 160, (g) => {
+      g.fillStyle = '#0d2b33'; g.fillRect(0, 0, 256, 160);
+      g.fillStyle = '#163f4a'; g.fillRect(10, 10, 160, 140); g.fillStyle = '#1f9d74'; g.fillRect(180, 10, 66, 40); g.fillStyle = '#c98a2b'; g.fillRect(180, 60, 66, 40); g.fillStyle = '#3b6ea8'; g.fillRect(180, 110, 66, 40);
+      g.fillStyle = '#9ff5d0'; g.font = font(20, 800); g.textAlign = 'left'; g.fillText('REGISTER ' + '★'.repeat(stars), 20, 36);
+      for (let i = 0; i < 5; i++) { g.fillStyle = '#ffffff55'; g.fillRect(20, 52 + i * 18, 90 + (i * 37) % 50, 7); g.fillRect(140, 52 + i * 18, 22, 7); }
+    }),
+    keys: () => GL.texture('keys', 256, 128, (g) => {
+      g.fillStyle = '#24262e'; g.fillRect(0, 0, 256, 128);
+      g.fillStyle = '#d9dbe2'; for (let y = 0; y < 4; y++) for (let x = 0; x < 11; x++) g.fillRect(8 + x * 22, 10 + y * 29, 18, 22);
+    }),
+    blob: () => GL.texture('blob', 128, 128, (g) => {
+      const r = g.createRadialGradient(64, 64, 8, 64, 64, 64);
+      r.addColorStop(0, 'rgba(0,0,0,.55)'); r.addColorStop(0.6, 'rgba(0,0,0,.3)'); r.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = r; g.fillRect(0, 0, 128, 128);
+    }),
+    fade: () => GL.texture('fade', 8, 128, (g) => {
+      const l = g.createLinearGradient(0, 0, 0, 128);
+      l.addColorStop(0, 'rgba(0,0,0,.45)'); l.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = l; g.fillRect(0, 0, 8, 128);
+    }),
+    rug: () => GL.texture('rug', 256, 256, (g) => {
+      g.fillStyle = '#8e2f45'; g.fillRect(0, 0, 256, 256);
+      for (const [i, c] of [[14, '#e8c37a'], [22, '#8e2f45'], [34, '#2e4a62'], [46, '#e8c37a'], [50, '#b5465a']]) { g.fillStyle = c; g.fillRect(i, i, 256 - i * 2, 256 - i * 2); }
+      g.fillStyle = '#e8c37a'; g.beginPath(); g.moveTo(128, 70); g.lineTo(186, 128); g.lineTo(128, 186); g.lineTo(70, 128); g.fill();
+      g.fillStyle = '#2e4a62'; g.beginPath(); g.arc(128, 128, 24, 0, TAU); g.fill();
+      noise(g, 256, 256, 3000, 0.09, 13);
+    }),
+  };
+
+  /* ---------- helpers for the room ---------- */
+  const flat = (m, x0, z0, x1, z1, y, colour, o) => m.quad([[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]], colour, o);
+  // A soft contact shadow under something.
+  const shade = (g, x0, z0, x1, z1, pad = 0.16, y = 0.006) => flat(g, x0 - pad, z0 - pad, x1 + pad, z1 + pad, y, '#ffffff', { tex: T.blob(), unlit: true });
+  // A flat picture on a wall. a..b runs left to right as you face it.
+  function hang(m, side, a, b, y0, y1, colour, o = {}, depth = 0.012) {
+    const W = roomW, H = roomH;
+    const at = (u, y) => (side === 'back' ? [u, y, depth] : side === 'front' ? [W - u, y, H - depth] : side === 'left' ? [depth, y, H - u] : [W - depth, y, u]);
+    const n = { back: [0, 0, 1], front: [0, 0, -1], left: [1, 0, 0], right: [-1, 0, 0] }[side];
+    m.quad([at(a, y1), at(b, y1), at(b, y0), at(a, y0)], colour, { ...o, n });
   }
-  function oval(x, y, rx, ry, fill) { ctx.fillStyle = fill; ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, 7); ctx.fill(); }
-  function rounded(x, y, w, h, r, fill) {
-    ctx.fillStyle = fill; ctx.beginPath();
-    ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r);
-    ctx.fill();
-  }
-  function label(text, x, y, color, bg, size = 10) {
-    ctx.font = `800 ${size}px system-ui, sans-serif`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    if (bg) rounded(x - ctx.measureText(text).width / 2 - 5, y - size * 0.8, ctx.measureText(text).width + 10, size * 1.6, size * 0.7, bg);
-    ctx.fillStyle = color; ctx.fillText(text, x, y + 0.5);
+  // A moulding running along a wall.
+  function trim(m, side, a, b, y0, y1, thick, colour, o) {
+    const W = roomW, H = roomH;
+    if (side === 'back') m.rbox(a, y0, 0, b, y1, thick, 0.01, colour, o);
+    else if (side === 'front') m.rbox(W - b, y0, H - thick, W - a, y1, H, 0.01, colour, o);
+    else if (side === 'left') m.rbox(0, y0, H - b, thick, y1, H - a, 0.01, colour, o);
+    else m.rbox(W - thick, y0, a, W, y1, b, 0.01, colour, o);
   }
 
-  function room(shop, W_, H_, t) {
-    const lit = shop.upgrades.lighting;
-    for (let y = 0; y < H_; y++) for (let x = 0; x < W_; x++) {
-      poly(quadT(x, y, x + 1, y + 1, 0), (x + y) % 2 ? '#b7875a' : '#ad7e52', '#00000018');
+  function shell(m, g, s) {
+    const W = roomW, H = roomH, lit = s.upgrades.lighting;
+    flat(m, 0, 0, W, H, 0, '#ffffff', { tex: T.floor(), gloss: 0.5, uvs: [[0, 0], [W / 2.4, 0], [W / 2.4, H / 2.4], [0, H / 2.4]] });
+    flat(m, 0, 0, W, H, CEIL, '#ffffff', { tex: T.ceiling(), n: [0, -1, 0], glow: 0.12, uvs: [[0, 0], [W / 1.2, 0], [W / 1.2, H / 1.2], [0, H / 1.2]] });
+    for (const [x, z] of lampSpots) {
+      m.rbox(x - 0.66, CEIL - 0.06, z - 0.2, x + 0.66, CEIL, z + 0.2, 0.02, '#8d9096');
+      flat(m, x - 0.6, z - 0.15, x + 0.6, z + 0.15, CEIL - 0.065, lit ? '#fffdf2' : '#f4f1e6', { n: [0, -1, 0], glow: 1 });
     }
-    poly(quadL(H_, 0, W_, -12, 0), '#5b3d27');
-    poly(quadR(W_, 0, H_, -12, 0), '#4b3220');
-    poly(quadL(0, 0, W_, 0, WALL), lit ? '#5a5fa8' : '#474b88');
-    poly(quadR(0, 0, H_, 0, WALL), lit ? '#4e5295' : '#3c4077');
-    poly(quadL(0, 0, W_, 0, 8), '#2a2d55'); poly(quadR(0, 0, H_, 0, 8), '#262950');
-    poly(quadL(0, 0, W_, WALL, WALL + 6), '#e9b872'); poly(quadR(0, 0, H_, WALL, WALL + 6), '#cf9f5e');
-    for (let x = 8; x < W_ - 1; x += 4) { poly(quadL(0, x + 0.1, x + 1.9, 24, 60), '#141a3c'); poly(quadL(0, x + 0.25, x + 1.75, 28, 56), '#2e4a7d'); oval(...iso(x + 1.4, 0, 49), 4, 4, '#fdf3c0'); }
-    // shop name painted on the back wall
-    const [sx, sy] = iso(3, 0, 50);
-    ctx.save(); ctx.translate(sx, sy); ctx.transform(1, 0.5, 0, 1, 0, 0);
-    ctx.font = '900 15px system-ui, sans-serif'; ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffd98a'; ctx.fillText(shop.name.slice(0, 18), 0, 0); ctx.restore();
-    // door with its sign
-    const d = World.DOOR.y;
-    poly(quadR(0, d - 0.05, d + 1.05, 0, 62), '#e9b872');
-    poly(quadR(0, d + 0.05, d + 0.95, 0, 57), shop.open ? '#9fd8ef' : '#283052');
-    const [dx, dy] = iso(0, d + 0.5, 72);
-    label(shop.open ? 'OPEN' : 'CLOSED', dx + 10, dy, '#fff', shop.open ? '#1f9d5b' : '#b73848', 10);
-    poly(quadT(0.1, World.DELIVERY.y + 0.1, 0.9, World.DELIVERY.y + 0.9, 0), '#ffffff22', '#ffffff55');
-    if (lit >= 1) for (let x = 2; x < W_; x += 4) { const [lx, ly] = iso(x, 0.4, WALL); oval(lx, ly, 10, 5, '#fff6c8'); oval(lx, ly + 6, 22, 14, '#fff6c822'); }
-  }
-
-  function flat(f) {
-    if (f.kind === 'rug') { poly(quadT(f.x + 0.04, f.y + 0.04, f.x + 0.96, f.y + 0.96, 0), '#b23a55'); poly(quadT(f.x + 0.18, f.y + 0.18, f.x + 0.82, f.y + 0.82, 0), '#e06a5a'); poly(quadT(f.x + 0.38, f.y + 0.38, f.x + 0.62, f.y + 0.62, 0), '#ffd98a'); }
-  }
-  function wallItem(f, t) {
-    // Items on the y = 0 wall face forward; items on the x = 0 wall face right.
-    const q = (a, b, z0, z1) => (f.y === 0 ? quadL(0.01, f.x + a, f.x + b, z0, z1) : quadR(0.01, f.y + a, f.y + b, z0, z1));
-    if (f.kind === 'poster') { poly(q(0.12, 0.88, 22, 66), '#fff7e3'); poly(q(0.2, 0.8, 28, 60), '#ff7a45'); poly(q(0.35, 0.65, 34, 52), '#ffd23f'); }
-    else {
-      const glow = 0.6 + Math.sin(t * 4) * 0.4;
-      poly(q(0.08, 0.92, 30, 62), '#151233');
-      ctx.globalAlpha = glow; poly(q(0.16, 0.84, 36, 56), '#ff4fd8'); poly(q(0.3, 0.7, 41, 51), '#5ff5ff'); ctx.globalAlpha = 1;
+    const walls = { back: '#3d6a80', front: '#e6dcc8', left: '#e6dcc8', right: '#e6dcc8' };
+    for (const side of ['back', 'front', 'left', 'right']) {
+      const len = side === 'back' || side === 'front' ? W : H, rep = (u, v) => [[0, 0], [u, 0], [u, v], [0, v]];
+      hang(m, side, 0, len, 0.98, CEIL, walls[side], { tex: T.plaster(), uvs: rep(len / 1.6, 1.3) }, 0.001);
+      hang(m, side, 0, len, 0, 0.98, '#8b6342', { tex: T.plaster() }, 0.001);
+      for (let u = 0.06; u < len - 0.1; u += 0.34) trim(m, side, u, u + 0.27, 0.16, 0.88, 0.018, '#9d724d', { gloss: 0.25 });
+      trim(m, side, 0, len, 0, 0.12, 0.035, '#5a3d28');
+      trim(m, side, 0, len, 0.94, 1.0, 0.04, '#c29468', { gloss: 0.4 });
+      trim(m, side, 0, len, CEIL - 0.12, CEIL, 0.05, '#f6f2e8');
     }
-  }
-
-  function shelf(f, shop) {
-    const x = f.x + 0.08, y = f.y + 0.14, w = 0.84, d = 0.72, prod = Catalog.PRODUCTS[f.product];
-    oval(...iso(f.x + 0.5, f.y + 0.5), 28, 13, '#0000002e');
-    box(x, y, w, d, 46, '#c89460', '#8a5c36', '#704928');
-    const cap = Catalog.SHELF_CAPACITY[shop.upgrades.shelves], fill = f.count ? Math.max(1, Math.round(f.count / cap * 12)) : 0;
-    let n = 0;
-    for (let row = 2; row >= 0; row--) {
-      const z = 5 + row * 13.5;
-      poly(quadL(y + d, x + 0.04, x + w - 0.04, z, z + 11), '#3a2415');
-      poly(quadR(x + w, y + 0.05, y + d - 0.05, z, z + 11), '#2e1c10');
-      for (let i = 0; i < 4; i++, n++) {
-        if (n >= fill) continue;
-        const u = x + 0.07 + i * 0.185;
-        poly(quadL(y + d + 0.001, u, u + 0.14, z, z + 9.5), prod.color);
-        poly(quadL(y + d + 0.002, u + 0.02, u + 0.12, z + 3.5, z + 6), '#ffffffaa');
-        const v = y + 0.09 + i * 0.14;
-        poly(quadR(x + w + 0.001, v, v + 0.1, z, z + 9), prod.color);
+    // Shop windows with the street outside.
+    for (const [side, len] of [['front', W], ['right', H]]) {
+      let n = side === 'front' ? 0 : 1;
+      for (let u = 0.9; u + 2.3 <= len - 0.4; u += 3.1, n++) {
+        hang(m, side, u, u + 2.3, 1.06, 2.56, '#ffffff', { tex: T.street(n % 3), unlit: true }, 0.01);
+        for (const [a, b, y0, y1] of [[u - 0.08, u + 2.38, 2.54, 2.66], [u - 0.08, u + 2.38, 0.98, 1.08], [u - 0.08, u + 0.02, 1.0, 2.6], [u + 2.28, u + 2.38, 1.0, 2.6], [u + 1.12, u + 1.18, 1.05, 2.57]]) trim(m, side, a, b, y0, y1, 0.07, '#f3eee2', { gloss: 0.3 });
+        trim(m, side, u - 0.12, u + 2.42, 0.99, 1.03, 0.14, '#c29468', { gloss: 0.4 });
+      }
+      for (let u = 3.45; u + 0.6 <= len - 0.4; u += 3.1) {
+        trim(m, side, u, u + 0.56, 1.42, 2.22, 0.03, '#2b2d36', { gloss: 0.4 });
+        hang(m, side, u + 0.04, u + 0.52, 1.46, 2.18, '#ffffff', { tex: T.card(['ember-23', 'tide-21', 'star-20', 'ember-19'][Math.round(u) % 4]) }, 0.034);
       }
     }
-    const [tx, ty] = iso(f.x + 0.5, f.y + 0.5, 56);
-    if (prod) label(f.count ? `$${shop.prices[f.product]}` : 'EMPTY', tx, ty, '#2b1a00', f.count ? '#ffe2a8' : '#ff9aa5', 9);
-    else label('set up', tx, ty, '#fff', '#6668', 9);
+    // Shop name, lit from behind.
+    trim(m, 'back', 0.6, 4.5, 2.1, 2.82, 0.05, '#1c2436', { gloss: 0.5 });
+    hang(m, 'back', 0.68, 4.42, 2.16, 2.76, '#ffffff', { tex: T.sign(s.name.slice(0, 24), '#1c2436', '#ffd98a', 640, 112), glow: 0.85 }, 0.054);
+
+    // Glass door on the left wall, with the sign you flip to open the shop.
+    const z = World.DOOR.y;
+    hang(m, 'left', H - z - 0.96, H - z - 0.04, 0.12, 2.28, '#ffffff', { tex: T.street(2), unlit: true }, 0.016);
+    for (const [a, b, y0, y1] of [[z - 0.08, z + 0.04, 0, 2.42], [z + 0.96, z + 1.08, 0, 2.42], [z - 0.08, z + 1.08, 2.28, 2.42], [z + 0.04, z + 0.96, 0, 0.14], [z + 0.04, z + 0.96, 1.04, 1.12]]) m.rbox(0, y0, a, 0.07, y1, b, 0.012, '#4a3426', { gloss: 0.5 });
+    m.rod([0.12, 0.98, z + 0.84], [0.12, 1.3, z + 0.84], 0.016, 0.016, '#d9b25a', { gloss: 1 });
+    hang(m, 'left', H - z - 0.8, H - z - 0.16, 1.4, 1.72, '#ffffff', { tex: T.sign(s.open ? 'OPEN' : 'CLOSED', s.open ? '#1f9d5b' : '#c0392b', '#ffffff', 256, 128, s.open ? 'tap to close' : 'tap to open'), glow: 0.55 }, 0.1);
+    flat(m, 0.07, World.DELIVERY.y + 0.07, 0.93, World.DELIVERY.y + 0.93, 0.008, '#6d5844', { tex: T.plaster() });
+    flat(m, 0.12, z + 0.08, 0.82, z + 0.92, 0.009, '#4a4038', { tex: T.plaster() });
+
+    // Soft darkening where floor meets wall.
+    const fade = { tex: T.fade(), unlit: true };
+    g.quad([[0, 0.004, 0], [W, 0.004, 0], [W, 0.004, 0.45], [0, 0.004, 0.45]], '#ffffff', fade);
+    g.quad([[W, 0.004, H], [0, 0.004, H], [0, 0.004, H - 0.45], [W, 0.004, H - 0.45]], '#ffffff', fade);
+    g.quad([[0, 0.004, H], [0, 0.004, 0], [0.45, 0.004, 0], [0.45, 0.004, H]], '#ffffff', fade);
+    g.quad([[W, 0.004, 0], [W, 0.004, H], [W - 0.45, 0.004, H], [W - 0.45, 0.004, 0]], '#ffffff', fade);
   }
 
-  function counter(tile, shop) {
-    const x = tile, y = World.COUNTER.y;
-    box(x, y + 0.14, 1, 0.72, 25, '#e4b57c', '#8f5b3a', '#77472c');
-    poly(quadL(y + 0.861, x + 0.1, x + 0.9, 5, 19), '#a56c45');
-    if (tile === World.COUNTER.x) {
-      box(x + 0.25, y + 0.3, 0.5, 0.36, 9, '#4a4f7a', '#333760', '#282c50', 25);
-      box(x + 0.33, y + 0.36, 0.34, 0.1, 11, '#7df0c0', '#1d2140', '#1d2140', 34);
-    } else {
-      box(x + 0.3, y + 0.34, 0.3, 0.24, 5, '#ff7a45', '#c9552a', '#a8431f', 25);
-      oval(...iso(x + 0.75, y + 0.6, 28), 5, 3.5, '#ffd54a');
+  /* ---------- furniture ---------- */
+  function counter(m, g, s) {
+    const x = World.COUNTER.x, z = World.COUNTER.y;
+    shade(g, x, z + 0.14, x + 2, z + 0.88);
+    m.rbox(x + 0.04, 0.0, z + 0.22, x + 1.96, 0.1, z + 0.8, 0.01, '#2c2420');
+    m.rbox(x + 0.02, 0.08, z + 0.18, x + 1.98, 0.9, z + 0.84, 0.025, '#9a6b45', { gloss: 0.3 });
+    for (let u = 0.12; u < 1.82; u += 0.15) m.rbox(x + u, 0.16, z + 0.83, x + u + 0.1, 0.8, z + 0.865, 0.012, '#b58258', { gloss: 0.35 });
+    m.rbox(x - 0.04, 0.9, z + 0.1, x + 2.04, 0.98, z + 0.92, 0.025, '#2e323d', { gloss: 0.9 });
+    // Scanning area.
+    flat(m, x + 1.08, z + 0.2, x + 1.94, z + 0.84, 0.981, '#454b5c', { gloss: 0.7 });
+    // Screen on a stand, facing the seller.
+    m.rbox(x + 0.3, 0.98, z + 0.52, x + 0.62, 1.0, z + 0.74, 0.01, '#14161c', { gloss: 0.6 });
+    m.rod([x + 0.46, 0.99, z + 0.66], [x + 0.46, 1.2, z + 0.62], 0.022, 0.022, '#8d929c', { gloss: 1 });
+    m.rbox(x + 0.14, 1.12, z + 0.56, x + 0.78, 1.52, z + 0.62, 0.018, '#171920', { gloss: 0.8 });
+    m.quad([[x + 0.75, 1.49, z + 0.557], [x + 0.17, 1.49, z + 0.557], [x + 0.17, 1.15, z + 0.557], [x + 0.75, 1.15, z + 0.557]], '#ffffff', { tex: T.screen(s.upgrades.register), glow: 0.8, n: [0, 0, -1] });
+    m.quad([[x + 0.19, 1.47, z + 0.623], [x + 0.73, 1.47, z + 0.623], [x + 0.73, 1.19, z + 0.623], [x + 0.19, 1.19, z + 0.623]], '#ffffff', { tex: T.sign('PAY HERE', '#1c2436', '#ffd98a', 256, 128), glow: 0.5, n: [0, 0, 1] });
+    // Keyboard, card reader, scanner and receipt printer.
+    m.rbox(x + 0.2, 0.98, z + 0.2, x + 0.7, 1.005, z + 0.4, 0.008, '#24262e', { faces: { py: T.keys() } });
+    m.obox([x + 0.9, 1.04, z + 0.66], [1, 0, 0], [0, 0.94, -0.34], [0, 0.34, 0.94], 0.13, 0.05, 0.2, 0.018, '#2b2e38', { gloss: 0.6 });
+    m.quad([[x + 0.855, 1.084, z + 0.6], [x + 0.945, 1.084, z + 0.6], [x + 0.945, 1.066, z + 0.65], [x + 0.855, 1.066, z + 0.65]], '#6ff0c0', { glow: 0.9 });
+    m.rod([x + 0.98, 0.99, z + 0.28], [x + 1.0, 1.08, z + 0.26], 0.022, 0.028, '#1d1f27', { gloss: 0.6 });
+    m.obox([x + 1.02, 1.11, z + 0.27], [0.94, 0.34, 0], [-0.34, 0.94, 0], [0, 0, 1], 0.14, 0.055, 0.06, 0.02, '#31343f', { gloss: 0.7 });
+    m.rbox(x + 0.04, 0.98, z + 0.62, x + 0.2, 1.08, z + 0.8, 0.025, '#d9dbe0', { gloss: 0.5 });
+    m.rbox(x + 0.07, 1.075, z + 0.68, x + 0.17, 1.15, z + 0.685, 0.002, '#ffffff');
+  }
+
+  function display(m, g, s) {
+    const x = World.DISPLAY.x, z = World.DISPLAY.y;
+    shade(g, x, z + 0.06, x + 2, z + 0.88);
+    m.rbox(x + 0.04, 0, z + 0.1, x + 1.96, 0.09, z + 0.84, 0.008, '#2c2420');
+    m.rbox(x + 0.02, 0.07, z + 0.08, x + 1.98, 0.8, z + 0.86, 0.025, '#7b5236', { gloss: 0.35 });
+    for (let i = 0; i < 3; i++) {
+      m.rbox(x + 0.09 + i * 0.62, 0.14, z + 0.855, x + 0.67 + i * 0.62, 0.72, z + 0.875, 0.01, '#8d6142', { gloss: 0.35 });
+      m.rod([x + 0.3 + i * 0.62, 0.62, z + 0.895], [x + 0.46 + i * 0.62, 0.62, z + 0.895], 0.01, 0.01, '#d9b25a', { gloss: 1 });
     }
-  }
-
-  function display(tile, shop) {
-    const x = tile, y = World.DISPLAY.y, half = tile - World.DISPLAY.x;
-    box(x, y + 0.1, 1, 0.75, 17, '#2a2f5c', '#7b5133', '#66412a');
-    const slots = Catalog.DISPLAY_SLOTS[shop.upgrades.display], per = slots / 2;
-    shop.display.slice(half * per, (half + 1) * per).forEach((d, i) => {
-      const c = Catalog.card(d.card), cols = per > 5 ? 4 : 3, u = x + 0.08 + (i % cols) * (0.86 / cols), z = 19 + Math.floor(i / cols) * (per > 5 ? 9 : 13);
-      poly(quadL(y + 0.5, u, u + 0.7 / cols, z, z + (per > 5 ? 8 : 11)), Catalog.ELEMENTS[c.element].color, c.rank >= 3 || c.foil ? '#fff' : '#0004');
+    m.rbox(x, 0.79, z + 0.05, x + 2, 0.84, z + 0.89, 0.012, '#d8a876', { gloss: 0.6 });
+    flat(m, x + 0.05, z + 0.1, x + 1.95, z + 0.84, 0.842, '#38214a', { tex: T.plaster() });
+    const slots = Catalog.DISPLAY_SLOTS[s.upgrades.display], cols = slots / 2, w = Math.min(0.24, 1.82 / cols - 0.04);
+    s.display.slice(0, slots).forEach((d, i) => {
+      const u = x + 0.1 + (i % cols) * (1.82 / cols), row = Math.floor(i / cols), v = z + 0.16 + row * 0.34, y0 = 0.856, y1 = row ? 0.93 : 1.01;
+      m.quad([[u, y1, v], [u + w, y1, v], [u + w, y0, v + 0.27], [u, y0, v + 0.27]], '#ffffff', { tex: T.card(d.card), glow: 0.3 });
+      m.quad([[u + 0.02, 0.875, v + 0.275], [u + w - 0.02, 0.875, v + 0.275], [u + w - 0.02, 0.845, v + 0.31], [u + 0.02, 0.845, v + 0.31]], '#ffffff', { tex: T.sign('$' + d.price, '#fffaf0', '#1d1b2c', 128, 64), glow: 0.3 });
     });
-    ctx.globalAlpha = 0.22;
-    box(x, y + 0.1, 1, 0.75, 24, '#dff6ff', '#9fd8ff', '#7fc0ee', 17);
-    ctx.globalAlpha = 1;
-    poly(quadT(x, y + 0.1, x + 1, y + 0.85, 41), null, '#e7f7ff99');
+    m.rbox(x + 0.03, 1.19, z + 0.08, x + 1.97, 1.215, z + 0.13, 0.008, '#c8ccd4', { gloss: 1 });
+    flat(m, x + 0.06, z + 0.09, x + 1.94, z + 0.12, 1.188, '#ffffff', { n: [0, -1, 0], glow: 1 });
+    for (const [a, b] of [[0.02, 0.07], [0.02, 0.87], [1.98, 0.07], [1.98, 0.87]]) m.rod([x + a, 0.84, z + b], [x + a, 1.21, z + b], 0.011, 0.011, '#c8ccd4', { gloss: 1, caps: false });
+    for (const [a, b] of [[[0.02, 0.87], [1.98, 0.87]], [[0.02, 0.07], [0.02, 0.87]], [[1.98, 0.07], [1.98, 0.87]]]) m.rod([x + a[0], 1.21, z + a[1]], [x + b[0], 1.21, z + b[1]], 0.01, 0.01, '#c8ccd4', { gloss: 1 });
+    g.quad([[x + 0.02, 1.21, z + 0.87], [x + 1.98, 1.21, z + 0.87], [x + 1.98, 0.84, z + 0.87], [x + 0.02, 0.84, z + 0.87]], '#cfe8ff22', { unlit: true });
+    flat(g, x + 0.02, z + 0.07, x + 1.98, z + 0.87, 1.211, '#dff0ff1c', { unlit: true });
+    g.quad([[x + 0.25, 1.205, z + 0.873], [x + 0.42, 1.205, z + 0.873], [x + 0.2, 0.845, z + 0.873], [x + 0.03, 0.845, z + 0.873]], '#ffffff26', { unlit: true });
   }
 
-  function decor(f, t) {
-    const x = f.x, y = f.y, mid = iso(x + 0.5, y + 0.5);
-    oval(mid[0], mid[1], 22, 11, '#0000002e');
+  const PLUSH = ['#f2a35e', '#6fcf97', '#6aa8ff', '#f7d154'];
+  // One piece of stock standing on a shelf. front = +1 or -1 (which way it faces).
+  function product(m, id, cx, y, cz, iw, front, n) {
+    const p = Catalog.PRODUCTS[id], art = { [front > 0 ? 'pz' : 'nz']: T.pack(id) };
+    if (id.startsWith('pack')) {
+      const h = 0.3, d = 0.035;
+      m.box(cx - iw / 2, y + 0.018, cz - d / 2, cx + iw / 2, y + h - 0.018, cz + d / 2, p.color, { faces: art, gloss: 0.9 });
+      m.box(cx - iw / 2, y, cz - 0.004, cx + iw / 2, y + 0.018, cz + 0.004, '#d8dae6', { gloss: 1 });
+      m.box(cx - iw / 2, y + h - 0.018, cz - 0.004, cx + iw / 2, y + h, cz + 0.004, '#d8dae6', { gloss: 1 });
+    } else if (id === 'playmat') {
+      m.rod([cx, y + 0.045, cz], [cx, y + 0.34, cz], 0.045, 0.045, p.color, { gloss: 0.3 });
+      m.rod([cx, y + 0.12, cz], [cx, y + 0.24, cz], 0.047, 0.047, '#f4f1e8', { caps: false });
+    } else if (id === 'plush') {
+      const c = PLUSH[n % 4], o = { seg: 9, ring: 6 }, s = Math.min(1, iw / 0.17);
+      m.ball([cx, y + 0.075 * s, cz], 0.075 * s, 0.078 * s, 0.065 * s, c, o);
+      m.ball([cx, y + 0.19 * s, cz], 0.07 * s, 0.062 * s, 0.06 * s, c, o);
+      for (const k of [-1, 1]) {
+        m.ball([cx + k * 0.045 * s, y + 0.25 * s, cz], 0.02 * s, 0.038 * s, 0.015 * s, c, { seg: 7, ring: 5 });
+        m.ball([cx + k * 0.027 * s, y + 0.2 * s, cz + front * 0.056 * s], 0.012 * s, 0.015 * s, 0.008 * s, '#1c1726', { seg: 6, ring: 4, gloss: 1 });
+        m.ball([cx + k * 0.05 * s, y + 0.02 * s, cz + front * 0.045 * s], 0.026 * s, 0.022 * s, 0.035 * s, c, { seg: 7, ring: 5 });
+      }
+      m.ball([cx, y + 0.07 * s, cz + front * 0.045 * s], 0.045 * s, 0.048 * s, 0.026 * s, '#fdf3dc', o);
+    } else {
+      const h = id === 'sleeves' ? 0.21 : 0.19, d = id === 'sleeves' ? 0.07 : 0.15;
+      m.box(cx - iw / 2, y, cz - d / 2, cx + iw / 2, y + h, cz + d / 2, p.color, { faces: art, gloss: 0.6 });
+    }
+  }
+
+  // A two-sided shop shelf; every item on it is one real unit of stock.
+  function shelf(m, g, f, s) {
+    const x = f.x + 0.07, z = f.y + 0.18, w = 0.86, d = 0.64, p = f.product && Catalog.PRODUCTS[f.product];
+    const metal = { gloss: 0.55 };
+    shade(g, x, z, x + w, z + d, 0.2);
+    m.rbox(x, 0, z, x + w, 0.12, z + d, 0.02, '#3a3d46', metal);
+    for (const px of [x + 0.012, x + w - 0.042]) m.rbox(px, 0.1, z + d / 2 - 0.035, px + 0.03, 1.62, z + d / 2 + 0.035, 0.008, '#cfd2d8', metal);
+    m.box(x + 0.035, 0.12, z + d / 2 - 0.008, x + w - 0.035, 1.56, z + d / 2 + 0.008, '#ffffff', { faces: { pz: T.pegboard(), nz: T.pegboard() } });
+    const boards = [0.14, 0.61, 1.08];
+    boards.forEach((y, i) => {
+      m.rbox(x + 0.02, y, z + 0.01, x + w - 0.02, y + 0.028, z + d - 0.01, 0.008, '#f2f1ec', metal);
+      for (const [a, b] of [[z, z + 0.018], [z + d - 0.018, z + d]]) m.rbox(x + 0.02, y - 0.014, a, x + w - 0.02, y + 0.034, b, 0.006, p ? p.color : '#9aa0ac', metal);
+      if (i) for (const side of [-1, 1]) for (const px of [x + 0.03, x + w - 0.04]) m.rod([px, y - 0.13, z + d / 2], [px, y, z + d / 2 + side * 0.24], 0.008, 0.008, '#b9bcc4', { seg: 5, caps: false });
+    });
+    const cap = Catalog.SHELF_CAPACITY[s.upgrades.shelves], per = Math.ceil(cap / 6), step = 0.8 / per;
+    const iw = Math.min(step - 0.01, f.product && f.product.startsWith('pack') ? 0.17 : 0.2);
+    for (let n = 0; n < f.count && n < cap && p; n++) {
+      const row = Math.floor(n / (per * 2)), back = Math.floor(n / per) % 2 === 1, col = n % per;
+      const depth = f.product === 'deckbox' ? 0.13 : 0.21;
+      product(m, f.product, x + 0.03 + col * step + step / 2, boards[Math.min(2, row)] + 0.029, z + d / 2 + (back ? -depth : depth), iw, back ? -1 : 1, n);
+    }
+    m.rbox(x + 0.08, 1.5, z + d / 2 - 0.035, x + w - 0.08, 1.84, z + d / 2 + 0.035, 0.015, '#2c303c', metal);
+    const tag = p ? T.tag(f.count ? `$${s.prices[f.product]}` : 'EMPTY', p.name, !f.count) : T.tag('NEW', 'put a carton here', false);
+    for (const side of [1, -1]) {
+      const zz = z + d / 2 + side * 0.037, a = side > 0 ? x + 0.12 : x + w - 0.12, b = side > 0 ? x + w - 0.12 : x + 0.12;
+      m.quad([[a, 1.81, zz], [b, 1.81, zz], [b, 1.53, zz], [a, 1.53, zz]], '#ffffff', { tex: tag, n: [0, 0, side], glow: 0.35 });
+    }
+  }
+
+  function carton(m, at, sx, sy, sz, label) {
+    const tape = { gloss: 0.15, faces: { py: T.cardboard(), ...label } };
+    m.rbox(at[0] - sx / 2, at[1], at[2] - sz / 2, at[0] + sx / 2, at[1] + sy, at[2] + sz / 2, 0.012, '#c99b66', tape);
+  }
+
+  // Metal storage rack on the left wall: take a carton from here to fill a shelf.
+  function rack(m, g, s) {
+    shade(g, 0, 1.05, 0.34, 2.95, 0.14);
+    for (const z of [1.07, 2.93]) for (const x of [0.04, 0.32]) m.rod([x, 0, z], [x, 1.78, z], 0.018, 0.018, '#5d6270', { gloss: 0.9 });
+    const levels = [0.08, 0.66, 1.24];
+    for (const y of levels) m.rbox(0.02, y, 1.05, 0.34, y + 0.035, 2.95, 0.006, '#777d8c', { gloss: 0.7 });
+    Object.keys(Catalog.PRODUCTS).filter((k) => s.storage[k] > 0).slice(0, 9).forEach((k, i) => {
+      const z = 2.6 - (i % 3) * 0.61, y = levels[[1, 0, 2][Math.floor(i / 3)]] + 0.036;
+      carton(m, [0.18, y, z], 0.28, 0.34, 0.5, { px: T.label(k, s.storage[k]) });
+    });
+    m.rbox(0.0, 1.88, 1.45, 0.04, 2.14, 2.55, 0.012, '#1c2436', { faces: { px: T.sign('STORAGE', '#1c2436', '#ffd98a', 384, 96) } });
+  }
+
+  function parcels(m, g, list) {
+    const z = World.DELIVERY.y;
+    shade(g, 0.08, z + 0.1, 0.94, z + 0.9, 0.12, 0.012);
+    list.slice(0, 5).forEach((d, i) => {
+      const id = Object.keys(d.items)[0], y = 0.012 + (i < 2 ? 0 : i < 4 ? 0.34 : 0.68);
+      const cx = 0.3 + (i % 2) * 0.42 + (i > 1 ? 0.03 : 0), cz = z + 0.34 + (i % 2) * 0.26;
+      carton(m, [cx, y, cz], 0.4, 0.33, 0.46, { px: T.label(id, d.items[id]), pz: T.label(id, d.items[id]) });
+    });
+  }
+
+  function decor(m, g, f, H) {
+    const x = f.x + 0.5, z = f.y + 0.5;
     if (f.kind === 'plant') {
-      box(x + 0.32, y + 0.32, 0.36, 0.36, 14, '#5a3a24', '#c2673e', '#a5522e');
-      for (const [dx, dy, r] of [[0, -26, 11], [-9, -19, 9], [9, -20, 9], [-4, -33, 8], [6, -32, 7]]) oval(mid[0] + dx + Math.sin(t + dx) * 0.6, mid[1] + dy, r, r, dy < -25 ? '#5ccf72' : '#3aa85a');
+      shade(g, x - 0.22, z - 0.22, x + 0.22, z + 0.22);
+      m.loft([[0, 0.14, 0.14], [0.05, 0.16, 0.16], [0.34, 0.215, 0.215], [0.38, 0.235, 0.235], [0.42, 0.22, 0.22], [0.4, 0.18, 0.18]], '#b9603c', { x, z, gloss: 0.3 });
+      flat(m, x - 0.14, z - 0.14, x + 0.14, z + 0.14, 0.4, '#3b2a1c');
+      const r = seeded(f.x * 31 + f.y * 7 + 3);
+      for (let i = 0; i < 46; i++) {
+        const a = r() * TAU, lift = r(), out = 0.06 + r() * 0.24 * (1 - lift * 0.5), y = 0.52 + lift * 0.66;
+        const tip = [x + Math.cos(a) * out, y, z + Math.sin(a) * out], ax = [Math.cos(a) * 0.8, 0.6, Math.sin(a) * 0.8], ay = [-Math.cos(a) * 0.6, 0.8, -Math.sin(a) * 0.6];
+        m.ball(tip, 0.11, 0.012, 0.055, ['#3f9b4f', '#2f7d3f', '#58b463'][i % 3], { axes: [ax, ay, [-Math.sin(a), 0, Math.cos(a)]], seg: 6, ring: 4, gloss: 0.4 });
+        if (i % 4 === 0) m.rod([x, 0.4, z], tip, 0.008, 0.004, '#4a6b32', { seg: 4, caps: false });
+      }
+    } else if (f.kind === 'rug') {
+      flat(m, f.x + 0.02, f.y + 0.02, f.x + 0.98, f.y + 0.98, 0.012, '#ffffff', { tex: T.rug() });
+    } else if (f.kind === 'poster' || f.kind === 'neon') {
+      const side = f.y === 0 ? 'back' : 'left', a = f.y === 0 ? f.x : H - f.y - 1;
+      if (f.kind === 'poster') {
+        trim(m, side, a + 0.12, a + 0.88, 1.08, 2.1, 0.035, '#2b2d36', { gloss: 0.5 });
+        hang(m, side, a + 0.17, a + 0.83, 1.13, 2.05, '#ffffff', { tex: T.card(['ember-24', 'tide-24', 'star-24', 'ember-22'][(f.x + f.y) % 4]), glow: 0.15 }, 0.039);
+      } else {
+        trim(m, side, a + 0.03, a + 0.97, 1.86, 2.46, 0.04, '#151233', { gloss: 0.6 });
+        hang(m, side, a + 0.07, a + 0.93, 1.9, 2.42, '#ffffff', { tex: T.sign('✦ RIP IT ✦', '#151233', '#ff6fe0', 384, 224, 'pull the rare!'), glow: 1 }, 0.045);
+      }
     } else if (f.kind === 'bench') {
-      box(x + 0.25, y + 0.25, 0.1, 0.1, 16, '#754', '#543', '#432'); box(x + 0.65, y + 0.65, 0.1, 0.1, 16, '#754', '#543', '#432');
-      box(x + 0.12, y + 0.12, 0.76, 0.76, 4, '#2f8f6a', '#1f6449', '#18503a', 16);
-      poly(quadT(x + 0.25, y + 0.35, x + 0.45, y + 0.65, 21), '#fff'); poly(quadT(x + 0.55, y + 0.3, x + 0.75, y + 0.6, 21), '#ffb347');
+      shade(g, x - 0.42, z - 0.42, x + 0.42, z + 0.42);
+      m.rod([x, 0.02, z], [x, 0.7, z], 0.05, 0.04, '#3a3d46', { gloss: 0.6 });
+      m.loft([[0, 0.24, 0.24], [0.03, 0.22, 0.22], [0.05, 0.05, 0.05]], '#3a3d46', { x, z, gloss: 0.6 });
+      m.loft([[0.69, 0.02, 0.02], [0.7, 0.4, 0.4], [0.73, 0.43, 0.43], [0.755, 0.41, 0.41], [0.756, 0.01, 0.01]], '#b07b4f', { x, z, seg: 24, gloss: 0.7 });
+      flat(m, x - 0.3, z - 0.22, x + 0.3, z + 0.22, 0.758, '#2f7f62', { tex: T.plaster() });
+      for (const [dx, dz, key] of [[-0.22, -0.13, 'ember-18'], [0.06, -0.05, 'tide-19']]) flat(m, x + dx, z + dz, x + dx + 0.14, z + dz + 0.2, 0.762, '#ffffff', { tex: T.card(key) });
+      for (const k of [-1, 1]) {
+        m.rod([x + k * 0.36, 0.02, z + 0.22 * k], [x + k * 0.36, 0.42, z + 0.22 * k], 0.03, 0.025, '#3a3d46', { gloss: 0.6 });
+        m.loft([[0.42, 0.02, 0.02], [0.43, 0.13, 0.13], [0.47, 0.14, 0.14], [0.485, 0.02, 0.02]], '#c0503f', { x: x + k * 0.36, z: z + k * 0.22, gloss: 0.4 });
+      }
     } else if (f.kind === 'tank') {
-      box(x + 0.14, y + 0.2, 0.72, 0.6, 16, '#333', '#2b2f4a', '#22253c');
-      ctx.globalAlpha = 0.75; box(x + 0.14, y + 0.2, 0.72, 0.6, 24, '#aee6ff', '#3a9bd9', '#2c7fb8', 16); ctx.globalAlpha = 1;
-      for (let i = 0; i < 3; i++) { const p = iso(x + 0.3 + (Math.sin(t * (0.7 + i * 0.3) + i * 2) + 1) * 0.2, y + 0.8, 22 + i * 6); oval(p[0], p[1], 4, 2.5, ['#ffb347', '#ff6b7a', '#ffe14a'][i]); }
+      shade(g, x - 0.4, z - 0.32, x + 0.4, z + 0.32);
+      m.rbox(x - 0.4, 0, z - 0.3, x + 0.4, 0.66, z + 0.3, 0.025, '#2b2f3d', { gloss: 0.4 });
+      flat(m, x - 0.37, z - 0.27, x + 0.37, z + 0.27, 0.668, '#cbb27c', { tex: T.plaster() });
+      for (const [dx, y, dz, c] of [[-0.16, 0.86, 0.04, '#ff9a3c'], [0.12, 1.0, -0.08, '#ff5d73'], [0.18, 0.8, 0.1, '#ffd93c']]) {
+        m.ball([x + dx, y, z + dz], 0.075, 0.042, 0.026, c, { gloss: 0.8, glow: 0.2 });
+        m.ball([x + dx + 0.09, y, z + dz], 0.028, 0.045, 0.006, c, { gloss: 0.8, glow: 0.2 });
+        m.ball([x + dx - 0.045, y + 0.008, z + dz + 0.024], 0.007, 0.007, 0.005, '#111111');
+      }
+      for (let i = 0; i < 9; i++) m.ball([x - 0.28 + (i % 3) * 0.05, 0.72 + i * 0.02, z - 0.16 + (i % 2) * 0.04], 0.018, 0.09, 0.008, '#3f9b4f', { seg: 6, ring: 4 });
+      m.rbox(x - 0.4, 1.2, z - 0.3, x + 0.4, 1.28, z + 0.3, 0.02, '#2b2f3d', { gloss: 0.4 });
+      for (const [a, b] of [[-0.39, -0.29], [0.39, -0.29], [-0.39, 0.29], [0.39, 0.29]]) m.rod([x + a, 0.66, z + b], [x + a, 1.2, z + b], 0.012, 0.012, '#c8ccd4', { gloss: 1, caps: false });
+      g.box(x - 0.39, 0.67, z - 0.29, x + 0.39, 1.14, z + 0.29, '#4fb4e855', { gloss: 1 });
     } else if (f.kind === 'statue') {
-      box(x + 0.18, y + 0.18, 0.64, 0.64, 14, '#cfd3e8', '#9ea2c0', '#868aa8');
-      oval(mid[0], mid[1] - 27, 12, 14, '#f0b63a'); oval(mid[0], mid[1] - 46, 10, 9, '#ffc94d');
-      poly([[mid[0] - 9, mid[1] - 50], [mid[0] - 14, mid[1] - 66], [mid[0] - 2, mid[1] - 54]], '#ffc94d'); poly([[mid[0] + 9, mid[1] - 50], [mid[0] + 14, mid[1] - 66], [mid[0] + 2, mid[1] - 54]], '#ffc94d');
-      poly([[mid[0] - 10, mid[1] - 32], [mid[0] - 28, mid[1] - 48], [mid[0] - 12, mid[1] - 20]], '#e0a020'); poly([[mid[0] + 10, mid[1] - 32], [mid[0] + 28, mid[1] - 48], [mid[0] + 12, mid[1] - 20]], '#e0a020');
-      oval(mid[0] - 4, mid[1] - 47, 1.6, 2, '#432'); oval(mid[0] + 4, mid[1] - 47, 1.6, 2, '#432');
+      shade(g, x - 0.34, z - 0.34, x + 0.34, z + 0.34);
+      m.rbox(x - 0.3, 0, z - 0.3, x + 0.3, 0.08, z + 0.3, 0.02, '#cfd1dc', { gloss: 0.6 });
+      m.rbox(x - 0.24, 0.08, z - 0.24, x + 0.24, 0.5, z + 0.24, 0.02, '#e7e8ef', { gloss: 0.6 });
+      const gold = { gloss: 1.6, seg: 14, ring: 10 };
+      m.ball([x, 0.74, z], 0.2, 0.24, 0.17, '#e8ae34', gold);
+      m.ball([x, 1.08, z], 0.19, 0.16, 0.16, '#f1bd45', gold);
+      for (const k of [-1, 1]) {
+        m.rod([x + k * 0.1, 1.18, z], [x + k * 0.19, 1.45, z], 0.055, 0.008, '#f1bd45', gold);
+        m.ball([x + k * 0.07, 1.1, z + 0.145], 0.028, 0.035, 0.02, '#3b2312', { gloss: 1 });
+        m.rod([x + k * 0.15, 0.82, z], [x + k * 0.36, 1.0, z], 0.045, 0.02, '#e8ae34', gold);
+        m.ball([x + k * 0.11, 0.55, z + 0.08], 0.085, 0.055, 0.11, '#d79a22', gold);
+      }
     } else if (f.kind === 'arcade') {
-      box(x + 0.2, y + 0.2, 0.6, 0.6, 56, '#8d4fd1', '#6b33ad', '#55278e');
-      poly(quadL(y + 0.801, x + 0.28, x + 0.72, 30, 48), '#0b1030');
-      poly(quadL(y + 0.802, x + 0.32 + (Math.sin(t * 3) + 1) * 0.12, x + 0.42 + (Math.sin(t * 3) + 1) * 0.12, 34, 40), '#7dffa0');
-      poly(quadL(y + 0.801, x + 0.25, x + 0.75, 20, 26), '#ffb347');
+      shade(g, x - 0.34, z - 0.32, x + 0.34, z + 0.46);
+      m.rbox(x - 0.32, 0, z - 0.3, x + 0.32, 0.86, z + 0.3, 0.035, '#6b3fb0', { gloss: 0.6 });
+      m.rbox(x - 0.32, 0.86, z - 0.3, x + 0.32, 1.78, z + 0.14, 0.035, '#6b3fb0', { gloss: 0.6 });
+      m.quad([[x - 0.25, 1.46, z + 0.142], [x + 0.25, 1.46, z + 0.142], [x + 0.25, 1.02, z + 0.142], [x - 0.25, 1.02, z + 0.142]], '#ffffff', { tex: T.sign('PACK DASH', '#0d2b33', '#7dffa0', 256, 224, 'insert coin'), glow: 1, n: [0, 0, 1] });
+      m.quad([[x - 0.3, 1.74, z + 0.143], [x + 0.3, 1.74, z + 0.143], [x + 0.3, 1.54, z + 0.143], [x - 0.3, 1.54, z + 0.143]], '#ffffff', { tex: T.sign('ARCADE', '#ffb347', '#2b1a00', 256, 96), glow: 0.9, n: [0, 0, 1] });
+      m.obox([x, 0.9, z + 0.3], [1, 0, 0], [0, 0.96, 0.28], [0, -0.28, 0.96], 0.62, 0.06, 0.28, 0.02, '#2c2f3b', { gloss: 0.6 });
+      m.rod([x - 0.15, 0.93, z + 0.3], [x - 0.15, 1.02, z + 0.3], 0.008, 0.008, '#c8ccd4', { gloss: 1 });
+      m.ball([x - 0.15, 1.035, z + 0.3], 0.03, 0.03, 0.03, '#ff4d5e', { gloss: 1.4 });
+      for (let i = 0; i < 3; i++) m.ball([x + 0.02 + i * 0.09, 0.935, z + 0.33], 0.028, 0.015, 0.028, ['#ffd23f', '#4fd18b', '#5fc8ff'][i], { gloss: 1.2 });
     }
   }
 
-  function parcel(n) {
-    const y = World.DELIVERY.y;
-    box(0.2, y + 0.2, 0.6, 0.6, 18, '#d9a86a', '#b98246', '#9c6b36');
-    poly(quadT(0.44, y + 0.2, 0.56, y + 0.8, 18.5), '#efe1c4');
-    if (n > 1) box(0.3, y + 0.28, 0.45, 0.45, 13, '#e3b77c', '#c08c50', '#a8743c', 18);
-  }
-
-  function person(a, t) {
-    const [x, y] = iso(a.x, a.y), moving = a.moving, look = a.look;
-    const swing = moving ? Math.sin(t * 13 + a.phase) * 3.5 : 0;
-    const jump = a.anim === 'cheer' ? Math.abs(Math.sin(t * 11)) * 6 : 0;
-    const bob = moving ? Math.abs(Math.sin(t * 13 + a.phase)) * 1.8 : Math.sin(t * 2 + a.phase) * 0.6;
-    const up = bob + jump, dir = a.face ? 1 : -1;
-    oval(x, y, 11, 5, '#00000045');
-    if (a.ring) { ctx.strokeStyle = a.ring; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(x, y, 14, 7, 0, 0, 7); ctx.stroke(); }
-    ctx.fillStyle = '#2c3157';
-    ctx.fillRect(x - 6, y - 12 - jump, 5, 11 - Math.max(0, swing)); ctx.fillRect(x + 1, y - 12 - jump, 5, 11 - Math.max(0, -swing));
-    rounded(x - 9, y - 29 - up, 18, 19, 6, look.shirt);
-    ctx.strokeStyle = look.skin; ctx.lineWidth = 4; ctx.lineCap = 'round';
-    for (const s of [-1, 1]) {
-      let hx = x + s * 11, hy = y - 15 - up + s * swing;
-      if (a.anim === 'cheer') { hx = x + s * 15; hy = y - 40 - up; }
-      else if (a.anim === 'work' || a.anim === 1) { hx = x + dir * 13 + s * 3; hy = y - 24 - up + Math.sin(t * 18 + s) * 4; }
-      ctx.beginPath(); ctx.moveTo(x + s * 8, y - 25 - up); ctx.lineTo(hx, hy); ctx.stroke();
+  /* ---------- meshes are kept until what they show changes ---------- */
+  const kept = new Map();
+  function keep(slot, key, build) {
+    let e = kept.get(slot);
+    key = GL.generation() + '|' + key;
+    if (!e || e.key !== key) {
+      if (e) { GL.destroy(e.solid); GL.destroy(e.clear); }
+      const m = new GL.Mesh(), g = new GL.Mesh();
+      build(m, g);
+      e = { key, solid: GL.freeze(m), clear: GL.freeze(g) };
+      kept.set(slot, e);
     }
-    oval(x, y - 37 - up, 9.5, 9.5, look.skin);
-    ctx.fillStyle = look.hair; ctx.beginPath(); ctx.arc(x, y - 38 - up, 10, Math.PI, 0); ctx.lineTo(x + 10, y - 36 - up); ctx.quadraticCurveTo(x, y - 46 - up, x - 10, y - 36 - up); ctx.fill();
-    if (look.hat) { rounded(x - 10, y - 49 - up, 20, 8, 4, look.shirt); ctx.fillStyle = look.shirt; ctx.fillRect(x + dir * 5 - 6, y - 43 - up, 12, 3); }
-    oval(x + dir * 1.5 - 3, y - 36 - up, 1.4, 1.8, '#231a2e'); oval(x + dir * 1.5 + 3, y - 36 - up, 1.4, 1.8, '#231a2e');
-    if (a.bag) { rounded(x + dir * 9 - 5, y - 17 - up, 11, 11, 2, '#f4d58d'); label(String(a.bag), x + dir * 9 + 0.5, y - 11 - up, '#2b1a00', null, 8); }
+    e.seen = true;
+    return e;
   }
 
-  function overheads(a) {
-    const [x, y] = iso(a.x, a.y);
-    if (a.name) label(a.name, x, y - 58, a.nameColor || '#fff', '#12142bd0', 10);
-    if (a.bubble) label(a.bubble, x, y - (a.name ? 74 : 56), '#1a1a2e', '#fffffff0', 10);
-    if (a.emote) { ctx.font = '22px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillText(a.emote.e, x, y - 76 - a.emote.age * 10); }
+  function scene(s) {
+    const { W, H } = World.size(s);
+    if (W !== roomW || H !== roomH || !sunM) { roomW = W; roomH = H; setUpLight(); }
+    const fixed = [], props = [];
+    fixed.push(keep('shell', JSON.stringify([W, H, s.name, s.open, s.upgrades.lighting]), (m, g) => shell(m, g, s)));
+    props.push(keep('counter', String(s.upgrades.register), (m, g) => counter(m, g, s)));
+    props.push(keep('display', JSON.stringify([s.upgrades.display, s.display.map((d) => [d.card, d.price])]), (m, g) => display(m, g, s)));
+    if (s.storage) props.push(keep('rack', JSON.stringify(s.storage), (m, g) => rack(m, g, s)));
+    const arrived = (s.deliveries || []).filter((d) => d.arrived);
+    if (arrived.length) props.push(keep('parcels', JSON.stringify(arrived.map((d) => d.items)), (m, g) => parcels(m, g, arrived)));
+    for (const f of s.fixtures) {
+      const key = f.type === 'shelf' ? JSON.stringify([f.x, f.y, f.product, f.count, f.product && s.prices[f.product], s.upgrades.shelves]) : JSON.stringify([f.x, f.y, f.kind, H]);
+      props.push(keep(f.id, key, (m, g) => (f.type === 'shelf' ? shelf(m, g, f, s) : decor(m, g, f, H))));
+    }
+
+    targets = [
+      { kind: 'counter', rect: World.COUNTER, min: [2, 0, 3.1], max: [4, 1.5, 3.9] },
+      { kind: 'display', rect: World.DISPLAY, min: [5, 0, 0], max: [7, 1.3, 0.9] },
+      { kind: 'door', rect: World.DOOR, min: [-0.1, 0, World.DOOR.y], max: [0.16, 2.4, World.DOOR.y + 1] },
+    ];
+    if (s.storage) targets.push({ kind: 'rack', rect: { x: 0, y: 1, w: 0.3, h: 2 }, min: [0, 0, 1.05], max: [0.34, 2.14, 2.95] });
+    if (arrived.length) targets.push({ kind: 'delivery', rect: World.DELIVERY, min: [0.05, 0, World.DELIVERY.y], max: [1, arrived.length > 2 ? 1.05 : 0.6, World.DELIVERY.y + 1] });
+    for (const f of s.fixtures) {
+      if (World.layerOf(f) === 'solid') targets.push({ kind: f.type, id: f.id, rect: World.rectOf(f), min: [f.x + 0.07, 0, f.y + 0.18], max: [f.x + 0.93, f.type === 'shelf' ? 1.84 : 1.2, f.y + 0.82] });
+      else if (World.layerOf(f) === 'wall') targets.push({ kind: 'decor', id: f.id, rect: World.rectOf(f), min: f.y === 0 ? [f.x + 0.05, 0.9, 0] : [0, 0.9, f.y + 0.05], max: f.y === 0 ? [f.x + 0.95, 2.45, 0.1] : [0.1, 2.45, f.y + 0.95] });
+    }
+    return { fixed, props };
   }
 
-  const look = (i) => ({ skin: ['#f2c9a0', '#d79c6e', '#9c6644', '#f6d7b8'][i % 4], shirt: ['#8d99ae', '#c77dff', '#6a994e', '#e76f51', '#457b9d', '#f4a261', '#e5989b', '#2a9d8f'][i % 8], hair: ['#2b1d14', '#7a4b27', '#d9b26f', '#444'][(i * 3) % 4], hat: i === 5 });
+  // Ceiling lamps, and the view used to work out shadows.
+  function setUpLight() {
+    lampSpots = [];
+    for (let x = 2; x < roomW - 0.6; x += 3.4) for (let z = 1.8; z < roomH - 0.6; z += 3.1) lampSpots.push([x, z]);
+    const f = SUN.map((v) => -v), r = unit(cross(f, [0, 0, 1])), u = cross(r, f);
+    const axes = [r, u, f], lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+    for (const x of [0, roomW]) for (const y of [0, CEIL]) for (const z of [0, roomH]) axes.forEach((a, i) => { const d = dot(a, [x, y, z]); lo[i] = Math.min(lo[i], d); hi[i] = Math.max(hi[i], d); });
+    sunM = new Float32Array(16);
+    axes.forEach((a, i) => {
+      const k = 2 / (hi[i] - lo[i]);
+      sunM[i] = a[0] * k; sunM[4 + i] = a[1] * k; sunM[8 + i] = a[2] * k; sunM[12 + i] = -1 - lo[i] * k;
+    });
+    sunM[15] = 1;
+  }
 
-  // view: { shop, actors, ghost, focus: {x, y}, t, dt, marks }
-  function draw(view) {
-    const { shop, t } = view;
-    const { W, H } = World.size(shop);
+  /* ---------- people ---------- */
+  const PANTS = ['#2f3a55', '#39393f', '#6a543c', '#46628c', '#23252d', '#7a7463'];
+  const SHOES = ['#eeeeee', '#22242b', '#8b5a3c', '#c0392b'];
+  const hash = (text) => [...String(text)].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const darker = (hex, k = 0.8) => '#' + [1, 3, 5].map((i) => Math.min(255, Math.round(parseInt(hex.slice(i, i + 2), 16) * k)).toString(16).padStart(2, '0')).join('');
+
+  // Hair: a shell over the skull with a natural hairline.
+  function hairCap(m, at, rx, ry, rz, colour) {
+    const seg = 18, ring = 7, rows = [];
+    for (let i = 0; i <= ring; i++) rows.push(Array.from({ length: seg }, (_, j) => {
+      const ph = j / seg * TAU, front = Math.max(0, -Math.sin(ph)), back = Math.max(0, Math.sin(ph));
+      const th = (1.62 - front * front * 0.78 + back * 0.42) * (1 - i / ring) + 0.001 * (i / ring);
+      return [at[0] + Math.sin(th) * Math.cos(ph) * rx, at[1] + Math.cos(th) * ry, at[2] + Math.sin(th) * Math.sin(ph) * rz];
+    }));
+    m.grid(rows, colour, { gloss: 0.35 }, at);
+  }
+
+  // A smooth limb piece: [height, radius] from the lower end to the upper end.
+  const limb = (m, rings, colour, o) => m.loft(rings.map(([y, r]) => [y, r, r]), colour, { seg: 12, ...o });
+
+  const looks = new Map();
+  function figure(L, seed) {
+    const shirt = L.shirt, skin = L.skin, hair = L.hair, pants = PANTS[seed % 6], shoes = SHOES[(seed >>> 3) % 4];
+    const style = L.hat ? 0 : (seed >>> 5) % 5, long = (seed >>> 9) % 3 === 0, glasses = (seed >>> 11) % 5 === 0;
+    const key = [shirt, skin, hair, pants, shoes, style, long, glasses, L.hat, GL.generation()].join();
+    let f = looks.get(key);
+    if (f) return f;
+    if (looks.size > 80) { for (const old of looks.values()) for (const m of Object.values(old)) GL.destroy(m); looks.clear(); }
+    const make = (build) => { const m = new GL.Mesh(); build(m); return GL.freeze(m); };
+    f = {
+      body: make((m) => {
+        m.loft([[0.855, 0.03, 0.03], [0.875, 0.1, 0.072], [0.92, 0.14, 0.095], [0.97, 0.138, 0.096], [1.005, 0.13, 0.092]], pants);
+        m.loft([[0.975, 0.137, 0.097], [1.005, 0.135, 0.096]], '#2a2320');
+        m.loft([[0.995, 0.133, 0.094], [1.08, 0.137, 0.098], [1.19, 0.159, 0.113], [1.29, 0.183, 0.119], [1.355, 0.205, 0.11], [1.395, 0.214, 0.092], [1.428, 0.188, 0.08], [1.452, 0.128, 0.07], [1.474, 0.062, 0.058]], shirt);
+        m.loft([[1.462, 0.068, 0.066], [1.484, 0.056, 0.057]], darker(shirt, 0.7));
+        m.rod([0, 1.45, 0.005], [0, 1.54, 0], 0.046, 0.044, skin, { caps: false });
+        m.loft([[1.498, 0.012, 0.014, -0.05], [1.512, 0.052, 0.06, -0.024], [1.545, 0.085, 0.094, -0.008], [1.6, 0.105, 0.11], [1.655, 0.11, 0.118, 0.004], [1.705, 0.1, 0.11, 0.006], [1.745, 0.074, 0.083, 0.006], [1.766, 0.038, 0.043, 0.006], [1.772, 0.002, 0.002, 0.006]], skin, { seg: 18 });
+        for (const k of [-1, 1]) {
+          m.ball([k * 0.04, 1.642, -0.108], 0.02, 0.013, 0.01, '#f7f4ef', { seg: 8, ring: 6, gloss: 0.6 });
+          m.ball([k * 0.039, 1.641, -0.117], 0.0095, 0.0105, 0.004, '#2a1c14', { seg: 7, ring: 5, gloss: 1.2 });
+          m.obox([k * 0.043, 1.668, -0.114], [1, k * 0.08, 0], [-k * 0.08, 1, 0], [0, 0, 1], 0.042, 0.008, 0.012, 0.003, darker(hair, 0.75));
+          m.ball([k * 0.111, 1.632, 0.008], 0.014, 0.03, 0.022, skin, { seg: 8, ring: 6 });
+          if (glasses) {
+            for (const [a, b] of [[[-0.026, 0.02], [0.026, 0.02]], [[-0.026, -0.018], [0.026, -0.018]], [[-0.026, 0.02], [-0.026, -0.018]], [[0.026, 0.02], [0.026, -0.018]]]) m.rod([k * 0.042 + a[0], 1.642 + a[1], -0.128], [k * 0.042 + b[0], 1.642 + b[1], -0.128], 0.0035, 0.0035, '#1c1d24', { seg: 5 });
+            m.rod([k * 0.068, 1.657, -0.128], [k * 0.115, 1.648, 0.0], 0.0035, 0.0035, '#1c1d24', { seg: 5 });
+          }
+        }
+        m.ball([0, 1.612, -0.114], 0.015, 0.027, 0.019, darker(skin, 0.95), { seg: 8, ring: 6 });
+        m.ball([0, 1.568, -0.101], 0.027, 0.0065, 0.01, '#a4544e', { seg: 9, ring: 5, gloss: 0.5 });
+        for (const k of [-1, 1]) m.obox([k * 0.04, 1.6545, -0.1145], [1, 0, 0], [0, 1, 0], [0, 0, 1], 0.04, 0.0065, 0.008, 0.002, darker(skin, 0.82));
+        if (L.hat) {
+          hairCap(m, [0, 1.648, 0.012], 0.117, 0.12, 0.124, hair);
+          m.loft([[1.7, 0.118, 0.128, 0.006], [1.74, 0.11, 0.118, 0.008], [1.775, 0.08, 0.085, 0.01], [1.795, 0.035, 0.038, 0.01], [1.8, 0.002, 0.002, 0.01]], shirt, { seg: 18 });
+          m.ball([0, 1.712, -0.135], 0.078, 0.009, 0.075, darker(shirt, 0.85), { seg: 14, ring: 6 });
+        } else if (style === 4) hairCap(m, [0, 1.65, 0.008], 0.114, 0.126, 0.121, hair);
+        else {
+          hairCap(m, [0, 1.652, 0.01], 0.124, 0.137, 0.132, hair);
+          if (style === 1) m.loft([[1.42, 0.05, 0.025, 0.09], [1.47, 0.1, 0.045, 0.09], [1.57, 0.118, 0.062, 0.075], [1.66, 0.122, 0.075, 0.05], [1.7, 0.1, 0.06, 0.04]], hair);
+          if (style === 2) m.ball([0, 1.73, 0.12], 0.055, 0.055, 0.05, hair);
+          if (style === 3) m.ball([0.015, 1.765, -0.055], 0.075, 0.035, 0.065, hair);
+        }
+      }),
+      // Limbs hang down from their joint.
+      upper: make((m) => {
+        limb(m, [[-0.175, 0.038], [-0.15, 0.042], [-0.05, 0.048], [-0.005, 0.047], [0.025, 0.034], [0.038, 0.004]], shirt);
+        limb(m, [[-0.315, 0.008], [-0.295, 0.031], [-0.27, 0.036], [-0.17, long ? 0.04 : 0.036]], long ? shirt : skin);
+      }),
+      fore: make((m) => {
+        limb(m, [[-0.255, long ? 0.028 : 0.022], [-0.17, long ? 0.034 : 0.028], [-0.07, long ? 0.04 : 0.036], [0.01, long ? 0.037 : 0.034], [0.035, 0.02], [0.042, 0.002]], long ? shirt : skin);
+        if (long) limb(m, [[-0.262, 0.03], [-0.238, 0.031]], darker(shirt, 0.75));
+        m.ball([0, -0.298, 0], 0.022, 0.05, 0.034, skin, { seg: 10, ring: 8 });
+        m.rod([0, -0.272, -0.022], [0, -0.31, -0.045], 0.011, 0.009, skin, { seg: 6 });
+      }),
+      thigh: make((m) => limb(m, [[-0.455, 0.008], [-0.43, 0.052], [-0.3, 0.063], [-0.12, 0.078], [-0.01, 0.075], [0.045, 0.05], [0.06, 0.004]], pants)),
+      shin: make((m) => {
+        limb(m, [[-0.43, 0.047], [-0.3, 0.047], [-0.13, 0.058], [-0.01, 0.054], [0.04, 0.038], [0.055, 0.004]], pants);
+        m.rbox(-0.056, -0.49, -0.15, 0.056, -0.463, 0.068, 0.013, darker(shoes, shoes === '#eeeeee' ? 0.86 : 0.6));
+        m.rbox(-0.054, -0.47, -0.08, 0.054, -0.405, 0.064, 0.026, shoes, { gloss: 0.5 });
+        m.ball([0, -0.458, -0.08], 0.053, 0.034, 0.074, shoes, { gloss: 0.5 });
+      }),
+    };
+    looks.set(key, f);
+    return f;
+  }
+
+  // Works out where every part of a person is right now.
+  const M = GL.M;
+  function pose(a, t, out) {
+    const seed = a.seed ?? hash(a.look.shirt + a.look.hair + (a.name || ''));
+    const f = figure(a.look, seed), p = t * 7.2 + (a.phase || 0), moving = a.moving;
+    const step = moving ? Math.sin(p) : 0, cheer = a.anim === 'cheer', working = a.anim === 'work' || a.anim === 1;
+    const lift = cheer ? Math.abs(Math.sin(t * 9)) * 0.09 : moving ? Math.abs(Math.cos(p)) * 0.028 : Math.sin(t * 1.7 + (a.phase || 0)) * 0.003;
+    const height = 0.95 + (seed % 9) * 0.011;
+    const root = M.mul(M.stand(a.x, lift, a.y, a.yaw), new Float32Array([height, 0, 0, 0, 0, height, 0, 0, 0, 0, height, 0, 0, 0, 0, 1]));
+    out.push([f.body, root]);
+    for (const k of [-1, 1]) {
+      let arm = -k * step * 0.42, bend = 0.18 + (moving ? 0.12 : 0), out2 = 0.07;
+      if (a.hold) { arm = 0.3; bend = 1.3; out2 = 0.1; }
+      else if (cheer) { arm = 2.75 + Math.sin(t * 11 + k) * 0.15; bend = 0.3; out2 = 0.22; }
+      else if (working) { arm = 0.55; bend = 1.0 + Math.sin(t * 13 + k * 1.5) * 0.22; }
+      const shoulder = M.mul(M.mul(root, M.roll(k * 0.2, 1.378, 0.005, k * (out2 + 0.02))), M.swing(0, 0, 0, arm));
+      out.push([f.upper, shoulder]);
+      out.push([f.fore, M.mul(shoulder, M.swing(0, -0.28, 0, bend))]);
+      const hip = M.mul(root, M.swing(k * 0.082, 0.905, 0, k * step * 0.46));
+      out.push([f.thigh, hip]);
+      out.push([f.shin, M.mul(hip, M.swing(0, -0.43, 0, moving ? -Math.max(0, k * Math.cos(p)) * 0.85 : 0))]);
+    }
+    if (a.hold && Catalog.PRODUCTS[a.hold]) out.push([keep('arms:' + a.hold, a.hold, (m) => carton(m, [0, 0, 0], 0.44, 0.27, 0.3, { nz: T.label(a.hold), pz: T.label(a.hold) })).solid, M.mul(root, M.at(0, 0.98, -0.36))]);
+    if (a.bag) out.push([keep('bag', 'bag', (m) => {
+      m.rbox(-0.05, -0.28, -0.11, 0.05, -0.04, 0.11, 0.02, '#e9c46a');
+      for (const k of [-0.05, 0.05]) m.rod([0, -0.05, k], [0, 0.04, 0], 0.006, 0.006, '#7a5a30', { seg: 5 });
+    }).solid, M.mul(root, M.at(0.27, 0.78, 0))]);
+  }
+
+  // Goods the customer has put on the counter.
+  function goods(items) {
+    return keep('goods', JSON.stringify(items.map((i) => [i.label, i.qty, i.card])), (m) => {
+      let n = 0;
+      for (const it of items) for (let i = 0; i < (it.qty || 1) && n < 8; i++, n++) {
+        const x = World.COUNTER.x + 1.14 + (n % 4) * 0.195, z = World.COUNTER.y + 0.26 + Math.floor(n / 4) * 0.29;
+        if (it.card) { flat(m, x, z, x + 0.16, z + 0.23, 0.988, '#ffffff', { tex: T.card(it.card), gloss: 0.8 }); continue; }
+        const id = Object.keys(Catalog.PRODUCTS).find((k) => Catalog.PRODUCTS[k].name === it.label);
+        if (!id) continue;
+        const c = Catalog.PRODUCTS[id].color;
+        if (id.startsWith('pack')) m.box(x, 0.983, z, x + 0.16, 1.015, z + 0.25, c, { faces: { py: T.pack(id) }, gloss: 1 });
+        else if (id === 'plush') product(m, id, x + 0.08, 0.983, z + 0.12, 0.17, -1, n);
+        else if (id === 'playmat') m.rod([x + 0.08, 1.03, z], [x + 0.08, 1.03, z + 0.28], 0.045, 0.045, c);
+        else m.rbox(x, 0.983, z, x + 0.16, 1.06, z + 0.21, 0.008, c, { faces: { py: T.pack(id) } });
+      }
+    });
+  }
+
+  // Your own hands and carton, built around the eye: x right, y up, -z ahead.
+  function hands(v) {
+    const id = v.held.product, shown = Math.min(10, v.held.count);
+    return keep('hands', JSON.stringify([id, v.held.count, v.skin, v.shirt]), (m) => {
+      const w = 0.34, h = 0.15, d = 0.22, c = '#c99b66', card = { faces: { py: T.cardboard() } };
+      m.rbox(-w / 2, -h / 2, -d / 2, w / 2, -h / 2 + 0.012, d / 2, 0.004, c);
+      m.rbox(-w / 2, -h / 2, d / 2 - 0.012, w / 2, h / 2, d / 2, 0.004, c, { faces: { pz: T.label(id, v.held.count) } });
+      m.rbox(-w / 2, -h / 2, -d / 2, w / 2, h / 2, -d / 2 + 0.012, 0.004, c);
+      for (const k of [-1, 1]) {
+        m.rbox(k * (w / 2) - 0.006, -h / 2, -d / 2, k * (w / 2) + 0.006, h / 2, d / 2, 0.004, c);
+        m.obox([k * (w / 2 + 0.035), h / 2 + 0.012, 0], [0.87, -k * 0.5, 0], [k * 0.5, 0.87, 0], [0, 0, 1], 0.08, 0.008, d, 0.002, c, card);
+      }
+      // The goods sit deep in the carton, only their tops showing.
+      const deep = id.startsWith('pack') || id === 'playmat' ? 0.11 : 0.02;
+      for (let i = 0; i < shown; i++) product(m, id, -w / 2 + 0.045 + (i % 5) * 0.062, -h / 2 + 0.012 - deep + (i < 5 ? 0.018 : 0), i < 5 ? -0.045 : 0.035, 0.056, 1, i);
+      for (const k of [-1, 1]) {
+        const hx = k * (w / 2 + 0.03);
+        m.ball([hx, -0.035, 0.035], 0.028, 0.05, 0.065, v.skin, { seg: 10, ring: 8 });
+        for (let i = 0; i < 4; i++) m.rod([hx - k * 0.004, -0.05 - i * 0.0, 0.0 - i * 0.026 + 0.04], [hx - k * 0.05, -0.085, -i * 0.026 + 0.035], 0.012, 0.011, v.skin, { seg: 6 });
+        m.rod([hx - k * 0.01, 0.0, 0.07], [hx - k * 0.045, 0.045, 0.1], 0.015, 0.012, v.skin, { seg: 7 });
+        m.rod([hx + k * 0.01, -0.06, 0.08], [hx + k * 0.11, -0.19, 0.29], 0.035, 0.046, v.skin);
+        m.rod([hx + k * 0.085, -0.155, 0.235], [hx + k * 0.19, -0.3, 0.45], 0.052, 0.064, v.shirt);
+      }
+    });
+  }
+
+  /* ---------- camera and picking ---------- */
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const unit = (a) => { const l = Math.hypot(...a); return a.map((v) => v / l); };
+  let matrix = null;
+  function look(c) {
+    eye = [c.x, EYE + (c.bob || 0), c.z];
+    // Moves the middle of the view sideways, to make room for a panel.
+    shift = c.shift || 0;
+    const cp = Math.cos(c.pitch), sp = Math.sin(c.pitch), sy = Math.sin(c.yaw), cy = Math.cos(c.yaw);
+    fwd = [sy * cp, sp, -cy * cp];
+    right = [cy, 0, sy];
+    up = cross(right, fwd);
+    const f = 1 / Math.tan(fovY / 2), near = 0.06, far = 60, a = width / height;
+    const z1 = (far + near) / (near - far), z2 = 2 * far * near / (near - far);
+    const v = [[...right, -dot(right, eye)], [...up, -dot(up, eye)], [-fwd[0], -fwd[1], -fwd[2], dot(fwd, eye)]];
+    const rows = [v[0].map((n, i) => n * f / a - shift * v[2][i]), v[1].map((n) => n * f), v[2].map((n, i) => n * z1 + (i === 3 ? z2 : 0)), v[2].map((n) => -n)];
+    matrix = new Float32Array(16);
+    for (let c2 = 0; c2 < 4; c2++) for (let r = 0; r < 4; r++) matrix[c2 * 4 + r] = rows[r][c2];
+  }
+  function project(x, y, z) {
+    const d = [x - eye[0], y - eye[1], z - eye[2]], depth = dot(d, fwd), f = 1 / Math.tan(fovY / 2) / Math.max(0.05, depth);
+    return { x: width / 2 * (1 + shift) + dot(d, right) * f * height / 2, y: height / 2 - dot(d, up) * f * height / 2, depth, side: dot(d, right) };
+  }
+  function ray(px, py) {
+    const t = Math.tan(fovY / 2), nx = (px / width * 2 - 1 - shift) * t * (width / height), ny = (1 - py / height * 2) * t;
+    return unit([0, 1, 2].map((i) => fwd[i] + right[i] * nx + up[i] * ny));
+  }
+  function hitBox(o, d, min, max) {
+    let t0 = 0, t1 = 1e9;
+    for (let i = 0; i < 3; i++) {
+      let a = (min[i] - o[i]) / (d[i] || 1e-9), b = (max[i] - o[i]) / (d[i] || 1e-9);
+      if (a > b) [a, b] = [b, a];
+      t0 = Math.max(t0, a); t1 = Math.min(t1, b);
+    }
+    return t0 <= t1 ? t0 : null;
+  }
+  // What is under a point on the screen (the middle when no point is given).
+  function pick(px = width / 2 * (1 + shift), py = height / 2) {
+    const d = ray(px, py);
+    const floor = d[1] < -0.02 ? -eye[1] / d[1] : null;
+    let best = null, bestT = floor === null ? 14 : Math.min(14, floor);
+    for (const o of targets) {
+      const t = hitBox(eye, d, o.min, o.max);
+      if (t !== null && t <= bestT) { best = o; bestT = t; }
+    }
+    let ground = floor === null ? null : { x: eye[0] + d[0] * floor, y: eye[2] + d[2] * floor };
+    // Walls count too, so posters and neon signs can be placed.
+    for (const [axis, other, size] of [[0, 2, roomH], [2, 0, roomW]]) {
+      if (d[axis] > -0.02) continue;
+      const t = -eye[axis] / d[axis], y = eye[1] + d[1] * t, u = eye[other] + d[other] * t;
+      if (t > 0 && (floor === null || t < floor) && y >= 0 && y <= CEIL && u >= 0 && u < size) ground = axis === 0 ? { x: 0.5, y: u } : { x: u, y: 0.5 };
+    }
+    return { target: best, ground };
+  }
+
+  /* ---------- one frame ---------- */
+  // v: { shop, camera, actors, items, held, ghost, marks, aim, moving, push, skin, shirt, t }
+  function draw(v) {
+    if (!ok) return;
+    // Phones report the new size late after being turned.
+    if (innerWidth !== width || innerHeight !== height) resize();
+    adapt(performance.now());
+    const { fixed, props } = scene(v.shop);
+    look(v.camera);
+    const people = [];
+    for (const a of v.actors) pose(a, v.t, people);
+    if (v.items && v.items.length) { const e = goods(v.items); people.push([e.solid, M.identity()]); }
+    let ghost = null;
+    if (v.ghost) ghost = keep('ghost', JSON.stringify(v.ghost), (m, g) => { for (const c of v.ghost) flat(g, c.x + 0.06, c.y + 0.06, c.x + 0.94, c.y + 0.94, 0.025, c.ok ? '#4fd18baa' : '#ff6b7acc', { unlit: true }); });
+
+    if (GL.beginShadow(sunM)) {
+      for (const e of props) GL.cast(e.solid);
+      for (const [mesh, model] of people) GL.cast(mesh, model);
+    }
+    const near = [...lampSpots].sort((a, b) => Math.hypot(a[0] - eye[0], a[1] - eye[2]) - Math.hypot(b[0] - eye[0], b[1] - eye[2]));
+    const lamps = new Float32Array(18);
+    for (let i = 0; i < 6; i++) { const l = near[i] || near[0] || [roomW / 2, roomH / 2]; lamps.set([l[0], CEIL - 0.3, l[1]], i * 3); }
+    const lit = v.shop.upgrades.lighting;
+    GL.beginScene({ width: cv.width, height: cv.height, vp: matrix, sunM, eye, sunDir: SUN, lamps, power: 0.55 + lit * 0.07 });
+    for (const e of [...fixed, ...props]) GL.draw(e.solid);
+    for (const [mesh, model] of people) GL.draw(mesh, model);
+    GL.glass(true);
+    for (const e of [...fixed, ...props]) GL.draw(e.clear);
+    for (const a of v.actors) GL.draw(keep('feet', 'feet', (m, g) => shade(g, -0.2, -0.17, 0.2, 0.17, 0.14, 0.01)).clear, M.at(a.x, 0, a.y));
+    if (ghost) GL.draw(ghost.clear);
+    GL.glass(false);
+    if (v.held && Catalog.PRODUCTS[v.held.product]) {
+      const e = hands(v), tall = width < height;
+      const bob = v.moving ? Math.sin(v.t * 10) * 0.009 : Math.sin(v.t * 2) * 0.003, push = v.push || 0;
+      const base = M.basis(eye, right, up, [-fwd[0], -fwd[1], -fwd[2]]);
+      // Sideways the action buttons are on the right, so the carton sits just right of the middle.
+      const x = tall ? 0.09 : 0.1, y = (tall ? -0.4 : -0.27) + bob - Math.sin(push * Math.PI) * 0.012, z = -0.72;
+      const small = tall ? 1 : 0.82;
+      const tilt = M.mul(M.mul(M.at(x, y, z), M.swing(0, 0, 0, 0.3)), new Float32Array([small, 0, 0, 0, 0, small, 0, 0, 0, 0, small, 0, 0, 0, 0, 1]));
+      GL.clearDepth();
+      GL.draw(e.solid, M.mul(base, tilt));
+      // The item on its way to the shelf.
+      if (push > 0) {
+        const one = keep('flying', v.held.product, (m) => product(m, v.held.product, 0, -0.08, 0, 0.12, 1, 0));
+        GL.draw(one.solid, M.mul(base, M.at(x * (1 - push), y + 0.11 + Math.sin(push * Math.PI) * 0.06, z - push * 0.5)));
+      }
+    }
+    labels(v);
+  }
+
+  function pill(text, x, y, colour, bg, size) {
+    ctx.font = font(size, 800);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const w = ctx.measureText(text).width + size;
+    ctx.fillStyle = bg;
+    rounded(ctx, x - w / 2, y - size * 0.82, w, size * 1.64, size * 0.8);
+    ctx.fill();
+    ctx.fillStyle = colour; ctx.fillText(text, x, y + 1);
+  }
+  function labels(v) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const bg = ctx.createLinearGradient(0, 0, 0, height);
-    bg.addColorStop(0, '#1b1e42'); bg.addColorStop(1, '#0d0f24');
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, width, height);
-    const focus = iso(view.focus.x, view.focus.y), centre = iso(W / 2, H / 2);
-    const tx = focus[0] * 0.75 + centre[0] * 0.25, ty = focus[1] * 0.75 + centre[1] * 0.25 - 24;
-    const k = placed ? Math.min(1, view.dt * 6) : 1;
-    camX += (tx - camX) * k; camY += (ty - camY) * k; placed = true;
-    ctx.translate(width / 2, height / 2 - 14); ctx.scale(zoom, zoom); ctx.translate(-camX, -camY);
-
-    room(shop, W, H, t);
-    for (const f of shop.fixtures) if (f.type === 'decor' && World.layerOf(f) === 'floor') flat(f);
-    for (const f of shop.fixtures) if (f.type === 'decor' && World.layerOf(f) === 'wall') wallItem(f, t);
-
-    const items = [];
-    for (let i = 0; i < 2; i++) {
-      items.push({ d: World.COUNTER.x + i + World.COUNTER.y + 1, draw: () => counter(World.COUNTER.x + i, shop) });
-      items.push({ d: World.DISPLAY.x + i + World.DISPLAY.y + 1, draw: () => display(World.DISPLAY.x + i, shop) });
+    ctx.clearRect(0, 0, width, height);
+    for (const a of v.actors) {
+      const p = project(a.x, 2.0, a.y);
+      if (p.depth < 0.4 || p.depth > 16 || p.x < -60 || p.x > width + 60) continue;
+      const size = Math.max(10, Math.min(15, 42 / p.depth));
+      let y = p.y;
+      if (a.name) { pill(a.name, p.x, y, a.nameColor || '#fff', '#12142bd0', size); y -= size * 1.9; }
+      if (a.bubble) { pill(a.bubble, p.x, y, '#1a1a2e', '#fffffff0', size); y -= size * 1.9; }
+      if (a.emote) { ctx.font = font(size * 2.4); ctx.textAlign = 'center'; ctx.fillText(a.emote.e, p.x, y - 6 - a.emote.age * 24); }
     }
-    for (const f of shop.fixtures) {
-      if (f.type === 'shelf') items.push({ d: f.x + f.y + 1, draw: () => shelf(f, shop) });
-      else if (World.layerOf(f) === 'solid') items.push({ d: f.x + f.y + 1, draw: () => decor(f, t) });
-    }
-    const arrived = (shop.deliveries || []).filter((d) => d.arrived).length;
-    if (arrived) items.push({ d: World.DELIVERY.y + 1, draw: () => parcel(arrived) });
-    for (const a of view.actors) items.push({ d: a.x + a.y, draw: () => person(a.look ? a : Object.assign(a, { look: look(a.tint) }), t) });
-    items.sort((a, b) => a.d - b.d);
-    for (const it of items) it.draw();
-
-    if (view.ghost) for (const g of view.ghost) poly(quadT(g.x + 0.05, g.y + 0.05, g.x + 0.95, g.y + 0.95, 1), g.ok ? '#4fd18b77' : '#ff6b7a55', g.ok ? '#eafff2' : '#ffd5da');
-    for (const a of view.actors) overheads(a);
-    // Alerts stay on screen: if the spot is out of view they stick to the edge and can be tapped.
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    shownMarks = view.marks.map((m) => {
-      const p = toScreen(m.x, m.y, m.z);
-      const x = Math.max(52, Math.min(width - 52, p.x)), y = Math.max(120, Math.min(height - 215, p.y)) + Math.sin(t * 5) * 3;
-      label(m.text, x, y, '#2b1a00', '#ffd54a', 13);
+    // Alerts stay on screen: when the spot is out of view they slide to the edge.
+    const short = height < 520;
+    marksShown = v.marks.map((m) => {
+      const p = project(m.x, m.h, m.y);
+      let x = p.x, y = p.y, arrow = '';
+      const out = p.depth < 0.3 || x < 60 || x > width - 60;
+      if (out) { const toRight = p.depth < 0.3 ? p.side >= 0 : x > width / 2; x = toRight ? width - 70 : 70; y = height * 0.42 + (m.kind === 'delivery' ? 36 : 0); arrow = toRight ? '  ▶' : '◀  '; }
+      y = Math.max(short ? 104 : 140, Math.min(height - (short ? 120 : 250), y)) + Math.sin(v.t * 5) * 3;
+      pill(out && arrow.startsWith('◀') ? arrow + m.text : m.text + arrow, x, y, '#2b1a00', '#ffd54a', short ? 13 : 14);
       return { kind: m.kind, x, y };
     });
+    // Crosshair and what it points at.
+    if (v.aim !== null) {
+      const cx = width / 2 * (1 + shift);
+      ctx.strokeStyle = v.aim ? '#ffd54a' : '#ffffffcc'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(cx, height / 2, v.aim ? 8 : 3.5, 0, TAU); ctx.stroke();
+      if (v.aim) pill(v.aim, cx, height / 2 + 28, '#fff', '#12142bd0', 12);
+    }
   }
-  let shownMarks = [];
-  const markAt = (px, py) => { const m = shownMarks.find((k) => Math.abs(k.x - px) < 48 && Math.abs(k.y - py) < 22); return m ? m.kind : null; };
+  const markAt = (px, py) => { const m = marksShown.find((k) => Math.abs(k.x - px) < 70 && Math.abs(k.y - py) < 24); return m ? m.kind : null; };
+  // Screen position of the middle of an object, used to tap it and by the browser tests.
+  const targetPoint = (kind, id) => {
+    const t = targets.find((o) => o.kind === kind && (id === undefined || o.id === id));
+    return t ? project((t.min[0] + t.max[0]) / 2, (t.min[1] + t.max[1]) / 2, (t.min[2] + t.max[2]) / 2) : null;
+  };
+  const targetList = () => targets;
 
-  // Screen point to shop floor coordinates (z = height above the floor).
-  function toWorld(px, py, z = 0) {
-    const sx = (px - width / 2) / zoom + camX, sy = (py - (height / 2 - 14)) / zoom + camY + z;
-    return { x: (sx / TW + sy / TH) / 2, y: (sy / TH - sx / TW) / 2 };
-  }
-  function toScreen(x, y, z = 0) {
-    const [sx, sy] = iso(x, y, z);
-    return { x: (sx - camX) * zoom + width / 2, y: (sy - camY) * zoom + height / 2 - 14 };
-  }
-
-  return { init, draw, toWorld, toScreen, markAt, marks: () => shownMarks };
+  return { init, draw, pick, project, markAt, targetPoint, targets: targetList, marks: () => marksShown, quality };
 })();

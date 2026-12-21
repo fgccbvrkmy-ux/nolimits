@@ -72,13 +72,30 @@ const CardArt = (() => {
     if (r() < 0.35) shape([[103, hy + 16], [107, hy + 16], [105, hy + 22]], '#fff');
     if (card.rank === 4) shape([[78, hy - headR - 4], [80, hy - headR - 28], [90, hy - headR - 14], [100, hy - headR - 34], [110, hy - headR - 14], [120, hy - headR - 28], [122, hy - headR - 4]], '#ffd54a');
     g.restore();
-    return cv.toDataURL('image/png');
+    return cv;
   }
 
   function url(card) {
     const key = card.set + card.n;
-    if (!cache.has(key)) cache.set(key, draw(card));
+    if (!cache.has(key)) cache.set(key, draw(card).toDataURL('image/png'));
     return cache.get(key);
+  }
+
+  // The whole card face painted onto a canvas (for cards lying in the 3D shop).
+  function face(g, card, w, h) {
+    const el = Catalog.ELEMENTS[card.element];
+    g.fillStyle = card.rank >= 4 ? '#ffd54a' : card.rank >= 3 ? '#e59bff' : card.rank >= 2 ? '#7fd4ff' : '#d9d9e6';
+    g.fillRect(0, 0, w, h);
+    const bg = g.createLinearGradient(0, 0, w, h);
+    bg.addColorStop(0, el.color); bg.addColorStop(1, el.dark);
+    g.fillStyle = bg; g.fillRect(w * 0.05, h * 0.035, w * 0.9, h * 0.93);
+    g.drawImage(draw(card), w * 0.09, h * 0.16, w * 0.82, h * 0.6);
+    g.fillStyle = '#fff'; g.textBaseline = 'middle';
+    g.font = `800 ${Math.round(w * 0.12)}px system-ui, sans-serif`; g.textAlign = 'left';
+    g.fillText(card.name, w * 0.09, h * 0.095, w * 0.6);
+    g.textAlign = 'right'; g.fillText(card.power, w * 0.91, h * 0.095);
+    g.font = `900 ${Math.round(w * 0.15)}px system-ui, sans-serif`;
+    g.textAlign = 'left'; g.fillText(card.rarity.toUpperCase() + (card.foil ? '★' : ''), w * 0.09, h * 0.87);
   }
 
   // A card as a DOM element. opts: count, tag, cls, onClick
@@ -101,5 +118,5 @@ const CardArt = (() => {
     return node;
   }
 
-  return { el, url };
+  return { el, url, face, art: draw };
 })();

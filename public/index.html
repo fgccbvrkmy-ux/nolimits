@@ -13,8 +13,11 @@
 </head>
 <body>
   <canvas id="world" aria-label="Your card shop"></canvas>
+  <canvas id="labels" aria-hidden="true"></canvas>
   <header id="hud" hidden></header>
+  <div id="hint" hidden></div>
   <div id="context"></div>
+  <section id="till" hidden></section>
   <div id="joystick" hidden><div id="knob"></div></div>
   <nav id="nav" hidden></nav>
   <section id="sheet" hidden></section>
@@ -22,13 +25,23 @@
   <div id="prompt" hidden></div>
   <main id="home"></main>
   <div id="toasts" aria-live="polite"></div>
+  <div id="rotate">
+    <div class="phone" aria-hidden="true"></div>
+    <h2>Dreh dein Handy quer</h2>
+    <p>Turn your phone sideways</p>
+    <p class="dim">Dreht sich nichts? Im Kontrollzentrum die Rotationssperre ausschalten.</p>
+    <button type="button" id="stay-upright" class="ghost small">Trotzdem hochkant spielen</button>
+  </div>
   <div id="netbar" hidden></div>
   <script src="/shared/catalog.js"></script>
   <script src="/shared/world.js"></script>
   <script src="/js/net.js"></script>
   <script src="/js/cardart.js"></script>
+  <script src="/js/sound.js"></script>
+  <script src="/js/gl.js"></script>
   <script src="/js/render.js"></script>
   <script src="/js/ui.js"></script>
+  <script src="/js/till.js"></script>
   <script src="/js/main.js"></script>
 </body>
 </html>

@@ -80,23 +80,74 @@ const owner = {
     room.animate(me.id, 'work');
     room.touch('fixtures', 'storage');
   },
+  // Put a single item from a carton onto a shelf by hand.
+  stock(room, me, m) {
+    const s = room.s, f = fixture(room, m.fixture, 'shelf');
+    near(room, me, W.rectOf(f));
+    if (!has(C.PRODUCTS, m.product)) fail('Unknown product');
+    const prod = C.PRODUCTS[m.product];
+    unlocked(room, prod.level, prod.name);
+    if (f.product !== m.product) {
+      if (f.count) fail(`That shelf still holds ${C.PRODUCTS[f.product].name}`);
+      sim.dropShelf(room, f.id);
+    }
+    const cap = C.SHELF_CAPACITY[s.upgrades.shelves];
+    if (f.product === m.product && f.count >= cap) fail('This shelf is full');
+    if (!(s.storage[m.product] > 0)) fail('That carton is empty. Order more.');
+    f.product = m.product;
+    f.count++;
+    s.storage[m.product]--;
+    me.stats.restocked++;
+    room.markPlayer(me);
+    room.animate(me.id, 'work');
+    room.touch('fixtures', 'storage');
+    P.bump(room, 'restock', 1, me.id);
+    if (f.count === cap) P.addXp(room, 1);
+  },
+  // Take everything off a shelf and back into storage.
+  clear(room, me, m) {
+    const s = room.s, f = fixture(room, m.fixture, 'shelf');
+    near(room, me, W.rectOf(f));
+    sim.dropShelf(room, f.id);
+    if (f.product && f.count) s.storage[f.product] = (s.storage[f.product] || 0) + f.count;
+    f.product = null;
+    f.count = 0;
+    room.animate(me.id, 'work');
+    room.touch('fixtures', 'storage');
+  },
   price(room, me, m) {
     if (!has(C.PRODUCTS, m.product)) fail('Unknown product');
     room.s.prices[m.product] = int(m.price, 1, 999, 'price');
     room.touch('prices');
   },
-  ringup(room, me) {
+  ringup(room, me, m) {
     near(room, me, W.COUNTER);
     const l = room.live.get(me.id), now = Date.now();
     if (now < (l.ringAt || 0)) fail('One moment…');
-    const c = sim.queued(room).find((x) => x.basket.length);
-    if (!c) fail('Nobody is waiting to pay');
+    const paying = sim.queued(room).filter((x) => x.basket.length);
+    const c = m.customer ? paying.find((x) => x.id === m.customer) : paying.find((x) => !sim.claimedBy(room, x) || x.claim.by === me.id);
+    if (!c) fail(m.customer ? 'That customer has left' : 'Nobody is waiting to pay');
+    const other = sim.claimedBy(room, c);
+    if (other && other !== me.id) fail(`${room.members.get(other).name} is serving ${c.name}`);
     l.ringAt = now + [1200, 800, 400][room.s.upgrades.register];
     const sum = sim.checkout(room, c, me.id);
     me.stats.rung++;
     room.markPlayer(me);
     room.animate(me.id, 'work');
     room.event(`💵 ${me.name} rang up ${c.name}: +$${sum}`, 'money');
+  },
+  // While someone scans a customer's goods, nobody else takes over and the customer waits patiently.
+  claim(room, me, m) {
+    near(room, me, W.COUNTER);
+    const c = sim.queued(room).find((x) => x.id === m.customer && x.basket.length) || fail('That customer has left');
+    const other = sim.claimedBy(room, c);
+    if (other && other !== me.id) fail(`${room.members.get(other).name} is serving ${c.name}`);
+    c.claim = { by: me.id, at: Date.now() };
+    room.touch('queue');
+  },
+  unclaim(room, me, m) {
+    const c = sim.queued(room).find((x) => x.id === m.customer);
+    if (c && c.claim && c.claim.by === me.id) { c.claim = null; room.touch('queue'); }
   },
   fulfill(room, me, m) {
     near(room, me, W.COUNTER);

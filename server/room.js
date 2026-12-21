@@ -1,6 +1,7 @@
 'use strict';
 // One live shop: who is connected, where they stand, and what gets pushed to whom.
 const W = require('../shared/world.js');
+const C = require('../shared/catalog.js');
 const sim = require('./sim.js');
 const act = require('./activities.js');
 const P = require('./progress.js');
@@ -134,6 +135,9 @@ class Room {
     l.y = y;
     l.moving = !!m.moving;
     l.face = m.face === 1 ? 1 : 0;
+    // Which way you look and which carton you carry, so your friend sees both.
+    l.yaw = Number.isFinite(m.yaw) ? r2(Math.atan2(Math.sin(m.yaw), Math.cos(m.yaw))) : 0;
+    l.hold = typeof m.hold === 'string' && Object.prototype.hasOwnProperty.call(C.PRODUCTS, m.hold) ? m.hold : 0;
   }
 
   animate(id, kind) {
@@ -153,7 +157,7 @@ class Room {
   }
 
   sendPositions(now) {
-    const p = [...this.conns.keys()].map((id) => { const l = this.live.get(id); return [id, r2(l.x), r2(l.y), l.moving ? 1 : 0, l.face, l.animUntil > now ? l.anim : 0]; });
+    const p = [...this.conns.keys()].map((id) => { const l = this.live.get(id); return [id, r2(l.x), r2(l.y), l.moving ? 1 : 0, l.face, l.animUntil > now ? l.anim : 0, l.yaw || 0, l.hold || 0]; });
     const c = this.customers.map((x) => [x.id, r2(x.x), r2(x.y), x.moving ? 1 : 0, x.tint, x.bubble || 0, x.basket.reduce((n, i) => n + i.qty, 0)]);
     const e = Object.values(this.staff).map((x) => [x.role, r2(x.x), r2(x.y), x.moving ? 1 : 0, x.busyUntil > now ? 1 : 0]);
     const msg = JSON.stringify({ t: 'pos', p, c, e });

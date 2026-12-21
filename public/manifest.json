@@ -1,1 +1,1 @@
-{ "name": "Foil & Friends", "short_name": "Foil&Friends", "start_url": "/", "display": "standalone", "background_color": "#171a34", "theme_color": "#171a34", "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }] }
+{ "name": "Foil & Friends", "short_name": "Foil&Friends", "start_url": "/", "display": "standalone", "orientation": "landscape", "background_color": "#171a34", "theme_color": "#171a34", "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }] }

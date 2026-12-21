@@ -13,7 +13,7 @@
   const params = new URLSearchParams(location.search);
   const S = {
     token: store.get('token'), me: null, shops: [], shop: null, role: null, temporary: false,
-    pos: { x: 1.5, y: 6.5 }, face: 1, others: new Map(), customers: new Map(), staff: new Map(), emotes: {}, chat: [], unread: 0,
+    pos: { x: 1.5, y: 6.5 }, face: 1, cam: { yaw: 0.46, pitch: -0.27 }, turn: null, held: null, others: new Map(), customers: new Map(), staff: new Map(), emotes: {}, chat: [], unread: 0,
     reveal: null, finalReveal: null, watch: null, hidden: new Set(), place: null, path: null, arrive: null, want: session.get(),
     join: (params.get('join') || '').replace(/\D/g, '').slice(0, 6), visit: (params.get('visit') || '').toUpperCase().slice(0, 6), ready: false,
   };
@@ -86,7 +86,9 @@
     S.me = m.me;
     S.pos = { x: m.you.x, y: m.you.y };
     S.path = null;
+    Till.close();
     if (!same) {
+      S.held = null; S.turn = null; S.cam = { yaw: 0.46, pitch: -0.27 };
       S.others.clear(); S.customers.clear(); S.staff.clear(); S.chat = []; S.unread = 0; S.hidden.clear(); S.watch = null; S.finalReveal = null; S.place = null;
       UI.close();
     }
@@ -95,10 +97,10 @@
     if (location.search) history.replaceState(null, '', location.pathname);
     S.join = S.visit = '';
     $('home').hidden = true;
+    document.body.classList.add('ingame');
     $('joystick').hidden = !matchMedia('(pointer: coarse)').matches;
     UI.hud(); UI.nav(); UI.renderOverlay(); UI.renderPrompt(); placingBar();
     if (same) UI.changed(Object.keys(m.shop));
-    else if (m.role === 'owner' && m.shop.day === 1 && !m.shop.open && m.shop.fixtures.every((f) => !f.count)) UI.toast('Start here: tap a shelf to stock it, then tap the Closed sign to open.', 'good');
     settle((e) => e.reply === 'entered', true);
   });
   Net.on('state', (m) => {
@@ -107,6 +109,8 @@
     // A new opening replaces the results of the previous one.
     if (m.patch.reveals && m.patch.reveals.some((r) => r.owners.includes(S.me.id) && r.idx === 0)) S.finalReveal = null;
     UI.changed(Object.keys(m.patch));
+    if (m.patch.queue) Till.update();
+    if (m.patch.storage && S.held && !(S.shop.storage[S.held] > 0)) { S.held = null; UI.toast('The carton is empty.'); }
   });
   Net.on('me', (m) => { S.me = m.me; UI.changed(['me']); });
   Net.on('peers', (m) => {
@@ -115,18 +119,19 @@
     for (const p of m.list) if (p.id !== S.me.id) S.others.set(p.id, Object.assign(S.others.get(p.id) || { x: null }, p));
   });
   Net.on('pos', (m) => {
-    for (const [id, x, y, moving, face, anim] of m.p) {
+    for (const [id, x, y, moving, face, anim, yaw, hold] of m.p) {
       if (id === S.me.id) { S.myAnim = anim; continue; }
       const o = S.others.get(id);
       if (!o) continue;
       if (o.x === null) { o.x = x; o.y = y; }
-      Object.assign(o, { tx: x, ty: y, moving, face, anim });
+      if (o.yaw === undefined) o.yaw = yaw;
+      Object.assign(o, { tx: x, ty: y, moving, face, anim, tyaw: yaw, hold });
     }
     const sync = (map, rows, make) => {
       const seen = new Set();
       for (const row of rows) {
-        const next = make(row), e = map.get(row[0]) || { x: next.tx, y: next.ty, phase: Math.random() * 6 };
-        if (next.tx < e.x - 0.02) next.face = 0; else if (next.tx > e.x + 0.02) next.face = 1;
+        const next = make(row), e = map.get(row[0]) || { x: next.tx, y: next.ty, phase: Math.random() * 6, tyaw: 0, yaw: 0 };
+        if (Math.hypot(next.tx - (e.tx ?? next.tx), next.ty - (e.ty ?? next.ty)) > 0.03) next.tyaw = heading(next.tx - e.tx, next.ty - e.ty);
         map.set(row[0], Object.assign(e, next));
         seen.add(row[0]);
       }
@@ -158,7 +163,10 @@
   Net.on('kicked', (m) => { UI.toast(m.reason, 'bad'); goHome(); });
 
   function goHome() {
-    S.shop = null; S.role = null; S.want = null; session.set(null); S.path = null; S.place = null; S.finalReveal = null; S.watch = null;
+    S.shop = null; S.role = null; S.want = null; session.set(null); S.path = null; S.place = null; S.finalReveal = null; S.watch = null; S.held = null; S.turn = null;
+    Till.close(); stopHold(); if (document.pointerLockElement) document.exitPointerLock();
+    $('hint').hidden = true;
+    document.body.classList.remove('ingame');
     UI.close(); UI.hud(); UI.nav(); UI.renderOverlay(); UI.renderPrompt(); placingBar();
     $('joystick').hidden = true;
     $('context').replaceChildren(); contextKey = '';
@@ -180,7 +188,16 @@
     if (!S.me || (name && (name !== S.me.name || JSON.stringify(look) !== JSON.stringify(S.me.look)))) return request({ t: 'register', name: name || S.me.name, look }, 'welcome');
     return true;
   }
+  // Android can turn the screen itself; iPhones ask you to turn the phone instead.
+  function goWide() {
+    const root = document.documentElement;
+    if (!matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) > 600) return;
+    if (!root.requestFullscreen || !screen.orientation || !screen.orientation.lock) return;
+    root.requestFullscreen().then(() => screen.orientation.lock('landscape')).catch(() => {});
+  }
+  $('stay-upright').addEventListener('click', () => document.body.classList.add('upright'));
   async function enterWith(msg) {
+    if (S.me || (fields.name && fields.name.value.trim())) goWide();
     if (!(await ensurePlayer())) return;
     S.want = null;
     await request(msg, 'entered');
@@ -210,18 +227,39 @@
     el.hidden = false;
   }
 
-  /* ---------- walking and using things ---------- */
+  /* ---------- looking and walking ---------- */
+  const heading = (dx, dy) => Math.atan2(dx, -dy);
+  const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const clampPitch = (p) => Math.max(-1.25, Math.min(0.9, p));
+  function lookBy(dx, dy, sens) {
+    S.cam.yaw = wrap(S.cam.yaw + dx * sens);
+    S.cam.pitch = clampPitch(S.cam.pitch - dy * sens);
+    S.turn = null;
+  }
+  const centreOf = (t) => [(t.min[0] + t.max[0]) / 2, (t.min[1] + t.max[1]) / 2, (t.min[2] + t.max[2]) / 2];
+  // Where to look from here to see that point.
+  function facing([x, y, z]) {
+    const d = Math.hypot(x - S.pos.x, z - S.pos.y);
+    return { yaw: heading(x - S.pos.x, z - S.pos.y), pitch: clampPitch(Math.atan2(y - 1.55, Math.max(0.3, d))) };
+  }
+  const findTarget = (kind, id) => Render.targets().find((t) => t.kind === kind && (id === undefined || t.id === id));
+  const reach = (t) => (t.kind === 'door' ? 1.3 : World.REACH);
+  const inReach = (t) => World.distToRect(S.pos.x, S.pos.y, t.rect) <= reach(t);
+  const busy = () => UI.isOpen() || Till.isOpen() || !$('overlay').hidden || !$('prompt').hidden;
+
   const keys = new Set(), stick = { x: 0, y: 0, id: null };
   const typing = () => /INPUT|TEXTAREA/.test(document.activeElement && document.activeElement.tagName);
+  const MOVE_KEYS = ['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'];
   addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { if (S.place) stopPlacing(); else UI.close(); return; }
+    if (e.key === 'Escape') { if (Till.isOpen()) Till.cancel(); else if (S.place) stopPlacing(); else UI.close(); return; }
     if (typing() || !S.shop) return;
     const k = e.key.toLowerCase();
-    if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) { keys.add(k); e.preventDefault(); }
-    if (k === 'e') { const b = $('context').querySelector('button'); if (b) b.click(); }
+    if (MOVE_KEYS.includes(k)) { keys.add(k); e.preventDefault(); }
+    if (k === 'e' && !e.repeat) startHold(options[0]);
+    if (k === 'q' && S.held) putBack();
   });
-  addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
-  addEventListener('blur', () => keys.clear());
+  addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); keys.delete(k); if (k === 'e') stopHold(); });
+  addEventListener('blur', () => { keys.clear(); stopHold(); });
 
   const joy = $('joystick'), knob = $('knob');
   function joyMove(e) {
@@ -238,71 +276,144 @@
   joy.addEventListener('pointerup', joyEnd);
   joy.addEventListener('pointercancel', joyEnd);
 
-  const targets = () => [
-    { kind: 'counter', rect: World.COUNTER, h: 40 }, { kind: 'display', rect: World.DISPLAY, h: 42 },
-    { kind: 'door', rect: { x: -0.4, y: World.DOOR.y, w: 1.2, h: 1 }, h: 70 }, { kind: 'delivery', rect: World.DELIVERY, h: 24 },
-    ...S.shop.fixtures.filter((f) => World.layerOf(f) === 'solid').map((f) => ({ kind: f.type, id: f.id, rect: World.rectOf(f), h: f.type === 'shelf' ? 52 : 36 })),
-  ];
-  function hit(px, py) {
-    let best = null;
-    for (const o of targets()) {
-      for (let z = 0; z <= o.h; z += 6) {
-        const p = Render.toWorld(px, py, z);
-        if (World.inRect(p.x, p.y, o.rect) && (!best || o.rect.x + o.rect.y > best.rect.x + best.rect.y)) best = o;
-      }
-    }
-    return best;
-  }
+  /* ---------- using things ---------- */
   function walk(path, then) { S.path = path; S.arrive = then || null; S.stuck = 0; }
-  // Walk to a thing, then run `then` (or its normal action).
+  // Walk up to a thing, look at it, then use it.
   function goUse(t, then = () => use(t)) {
-    if (t.kind !== 'door' && World.distToRect(S.pos.x, S.pos.y, t.rect) <= World.REACH - 0.2) return then();
+    const act_ = () => { if (t.min) S.turn = facing(centreOf(t)); then(); };
+    if (inReach(t)) return act_();
     const path = World.approach(World.grid(S.shop), S.pos.x, S.pos.y, t.kind === 'door' ? World.DOOR : t.rect);
-    if (path) walk(path, then);
+    if (path) walk(path, act_);
+  }
+  const wide = () => innerWidth > innerHeight;
+  // Sideways screens are low, so the register view looks down less to keep the customer in sight.
+  function lookTill(paying) { S.turn = { yaw: heading(3.3 - S.pos.x, 3.6 - S.pos.y), pitch: wide() ? -0.35 : (paying ? -0.76 : -0.55) }; }
+  const toServe = () => (S.shop.queue || []).find((q) => !q.wish && (!q.claimedBy || q.claimedBy === S.me.id));
+  // Step behind the counter and serve.
+  function goRegister() {
+    const serve = () => {
+      const front = toServe();
+      if (!front) return UI.open('counter');
+      lookTill(false);
+      Till.open(front);
+    };
+    const [x, y] = World.CASHIER;
+    if (Math.hypot(S.pos.x - x, S.pos.y - y) < 0.5) return serve();
+    const path = World.pathTo(World.grid(S.shop), S.pos.x, S.pos.y, x, y);
+    if (path) { path.push([x, y]); walk(path, serve); } else goUse(findTarget('counter'), serve);
+  }
+  function holdCarton(product) {
+    S.held = product;
+    Sound.pop();
+    UI.close();
+  }
+  function putBack() { S.held = null; stopHold(); Sound.pop(); }
+  // A few items may be on their way at once, so a slow connection does not slow your hands.
+  let placing = 0;
+  async function stockOne(id) {
+    const product = S.held, f = S.shop.fixtures.find((x) => x.id === id);
+    if (!product || !f || placing >= 4) return false;
+    // Never ask for more than the shelf or the carton can still take.
+    if (placing && (f.count + placing >= cap() || (S.shop.storage[product] || 0) <= placing)) return false;
+    placing++;
+    S.pushAt = performance.now();
+    const ok = await act('stock', { fixture: id, product });
+    placing--;
+    if (ok) Sound.pop(); else stopHold();
+    return ok;
+  }
+  async function unpack() {
+    const first = S.shop.deliveries.find((d) => d.arrived);
+    if (!first) return UI.open('stock');
+    if (await act('unpack')) holdCarton(Object.keys(first.items)[0]);
   }
   function use(t) {
-    if (t.kind === 'delivery') { if (S.shop.deliveries.some((d) => d.arrived)) act('unpack'); else UI.open('stock'); return; }
     if (S.role === 'visitor') { if (t.kind === 'display') UI.open('display'); return; }
-    if (t.kind === 'counter') UI.open('counter');
-    else if (t.kind === 'shelf') UI.open('shelf', { id: t.id });
+    if (t.kind === 'delivery') unpack();
+    else if (t.kind === 'door') act('setOpen', { open: !S.shop.open });
+    else if (t.kind === 'rack') {
+      const have = Object.keys(Catalog.PRODUCTS).filter((k) => S.shop.storage[k] > 0);
+      if (have.length === 1 && !S.held) holdCarton(have[0]); else UI.open('rack');
+    } else if (t.kind === 'shelf') { if (S.held) stockOne(t.id); else UI.open('shelf', { id: t.id }); }
     else if (t.kind === 'display') UI.open('display');
+    else if (t.kind === 'decor' && (S.shop.fixtures.find((f) => f.id === t.id) || {}).kind === 'bench') UI.open('together');
   }
 
-  let down = null;
-  const canvas = $('world');
-  canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, t: Date.now() }; if (S.place) S.hover = { x: e.clientX, y: e.clientY }; });
-  canvas.addEventListener('pointermove', (e) => { if (S.place) S.hover = { x: e.clientX, y: e.clientY }; });
-  canvas.addEventListener('pointerup', (e) => {
-    if (!down || !S.shop || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 16) return;
-    down = null;
+  function tap(px, py) {
+    if (!S.shop) return;
     if (typing()) document.activeElement.blur();
-    if (S.place) return placeTap(e.clientX, e.clientY);
-    if (UI.isOpen() && innerWidth < 800) return UI.close();
-    const mark = Render.markAt(e.clientX, e.clientY);
-    const grid = World.grid(S.shop), t = (mark && targets().find((o) => o.kind === mark)) || hit(e.clientX, e.clientY);
-    if (t) return goUse(t);
-    const p = Render.toWorld(e.clientX, e.clientY);
+    if (S.place) return placeTap(px, py);
+    if (Till.isOpen()) return;
+    if (UI.isOpen() && (innerWidth < 800 || innerHeight <= 560)) return UI.close();
+    const mark = Render.markAt(px, py);
+    if (mark === 'counter') return goRegister();
+    if (mark && findTarget(mark)) return goUse(findTarget(mark));
+    const hit = Render.pick(px, py);
+    if (hit.target) return hit.target.kind === 'counter' && S.role === 'owner' ? goRegister() : goUse(hit.target);
+    if (!hit.ground) return;
+    const grid = World.grid(S.shop), p = hit.ground;
     const path = World.pathTo(grid, S.pos.x, S.pos.y, p.x, p.y);
     if (path) { if (!World.blocked(grid, p.x, p.y)) { if (path.length) path.pop(); path.push([p.x, p.y]); } walk(path); }
+  }
+
+  const canvas = $('world');
+  let drag = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    if (document.pointerLockElement) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0, at: Date.now(), mouse: e.pointerType === 'mouse' };
+    canvas.setPointerCapture(e.pointerId);
+    if (S.place) S.hover = { x: e.clientX, y: e.clientY };
   });
+  canvas.addEventListener('pointermove', (e) => {
+    if (S.place && !document.pointerLockElement) S.hover = { x: e.clientX, y: e.clientY };
+    if (!drag || drag.id !== e.pointerId) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.moved += Math.abs(dx) + Math.abs(dy);
+    drag.x = e.clientX; drag.y = e.clientY;
+    if (drag.moved > 12 && !Till.isOpen()) lookBy(dx, dy, 2.6 / Math.max(innerWidth, 320));
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const d = drag;
+    drag = null;
+    if (d.moved > 12 || Date.now() - d.at > 700) return;
+    // With a mouse, clicking empty space captures it for looking around, like any first-person game.
+    if (d.mouse && S.shop && !S.place && !busy() && !Render.markAt(d.x, d.y) && !Render.pick(d.x, d.y).target && canvas.requestPointerLock) {
+      const p = canvas.requestPointerLock();
+      if (p && p.catch) p.catch(() => {});
+      return;
+    }
+    tap(d.x, d.y);
+  });
+  canvas.addEventListener('pointercancel', () => { drag = null; });
+  // Taps on the shop are handled above; stop the phone from also clicking whatever opens under the finger.
+  canvas.addEventListener('touchend', (e) => e.preventDefault(), { passive: false });
+  document.addEventListener('mousemove', (e) => { if (document.pointerLockElement === canvas) lookBy(e.movementX, e.movementY, 0.0024); });
+  document.addEventListener('mousedown', (e) => {
+    if (document.pointerLockElement !== canvas || e.button !== 0) return;
+    if (S.place) return placeTap(innerWidth / 2, innerHeight / 2);
+    if (options[0] && options[0].hold) return startHold(options[0]);
+    tap(innerWidth / 2, innerHeight / 2);
+  });
+  document.addEventListener('mouseup', () => { if (document.pointerLockElement === canvas) stopHold(); });
 
   /* ---------- building ---------- */
   function placingBar() {
     contextKey = '';
     if (!S.place) return;
     const { h, btn } = UI;
-    const text = S.place.item ? `Tap a tile for the ${S.place.item === 'shelf' ? 'shelf' : Catalog.DECOR[S.place.item].name.toLowerCase()}` : S.place.id ? 'Tap the new spot' : 'Tap a piece of furniture';
+    const text = S.place.item ? `Tap ${S.place.item !== 'shelf' && Catalog.DECOR[S.place.item].layer === 'wall' ? 'a back or left wall' : 'the floor'} for the ${S.place.item === 'shelf' ? 'shelf' : Catalog.DECOR[S.place.item].name.toLowerCase()}` : S.place.id ? 'Tap the new spot' : 'Tap a piece of furniture';
     const selected = S.place.id;
     $('context').replaceChildren(h('span', { class: 'pill', style: 'pointer-events:auto' }, text),
       ...[selected && btn('Sell ½ price', () => { act('removeFixture', { id: selected }); S.place = { id: null }; placingBar(); }, { class: 'bad' }), btn('Done', stopPlacing, { class: 'good', id: 'place-done' })].filter(Boolean));
   }
   function stopPlacing() { S.place = null; S.hover = null; $('context').replaceChildren(); contextKey = ''; }
   async function placeTap(px, py) {
-    const p = Render.toWorld(px, py), x = Math.floor(p.x), y = Math.floor(p.y);
-    if (S.place.item) { if (await act('place', { item: S.place.item, x, y })) stopPlacing(); return; }
-    if (S.place.id) { if (await act('moveFixture', { id: S.place.id, x, y })) { S.place = { id: null }; placingBar(); } return; }
-    const t = hit(px, py);
-    const f = (t && t.id && S.shop.fixtures.find((v) => v.id === t.id)) || S.shop.fixtures.find((v) => v.x === x && v.y === y);
+    const hit = Render.pick(px, py), p = hit.ground;
+    const x = p && Math.floor(p.x), y = p && Math.floor(p.y);
+    if (S.place.item) { if (p && await act('place', { item: S.place.item, x, y })) stopPlacing(); return; }
+    if (S.place.id) { if (p && await act('moveFixture', { id: S.place.id, x, y })) { S.place = { id: null }; placingBar(); } return; }
+    const f = (hit.target && hit.target.id && S.shop.fixtures.find((v) => v.id === hit.target.id)) || (p && S.shop.fixtures.find((v) => v.x === x && v.y === y));
     if (f) { S.place = { id: f.id }; placingBar(); }
   }
   function ghost() {
@@ -312,65 +423,138 @@
     if (!item) return null;
     const { W, H } = World.size(S.shop), out = [];
     if (f) out.push({ x: f.x, y: f.y, ok: true });
+    const layer = item === 'shelf' ? 'solid' : Catalog.DECOR[item].layer;
+    const at = S.hover && Render.pick(S.hover.x, S.hover.y).ground;
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const layer = item === 'shelf' ? 'solid' : Catalog.DECOR[item].layer;
       if (layer === 'wall' && x && y) continue;
       // Only the hovered tile is checked in full; other free tiles are just hinted.
-      if (S.hover) { const p = Render.toWorld(S.hover.x, S.hover.y); if (Math.floor(p.x) === x && Math.floor(p.y) === y) { out.push({ x, y, ok: !World.canPlace(S.shop, item, x, y, S.place.id) }); continue; } }
+      if (at && Math.floor(at.x) === x && Math.floor(at.y) === y) { out.push({ x, y, ok: !World.canPlace(S.shop, item, x, y, S.place.id) }); continue; }
       if ((layer === 'wall' || !World.reserved(x, y)) && !S.shop.fixtures.some((v) => v.x === x && v.y === y)) out.push({ x, y, ok: true });
     }
     return out;
   }
 
-  /* ---------- context button ---------- */
-  let contextKey = '', contextAt = 0;
-  function context(now) {
-    if (now - contextAt < 150 || S.place) return;
-    contextAt = now;
-    const options = [];
-    if (S.shop && !UI.isOpen()) {
-      const near = (r) => World.distToRect(S.pos.x, S.pos.y, r);
-      const s = S.shop;
-      if (S.role === 'owner') {
-        if (s.deliveries.some((d) => d.arrived) && near(World.DELIVERY) <= World.REACH) options.push(['📦 Unpack', () => act('unpack'), 'primary']);
-        if (near(World.COUNTER) <= World.REACH) {
-          const front = s.queue.find((q) => !q.wish);
-          if (front) options.push([`💵 Ring up $${front.total}`, () => act('ringup'), 'primary']);
-          options.push([s.queue.some((q) => q.wish) ? '🙋 Card request' : '🧾 Register', () => UI.open('counter'), '']);
-        }
-        const shelf = s.fixtures.filter((f) => f.type === 'shelf' && near(World.rectOf(f)) <= World.REACH).sort((a, b) => near(World.rectOf(a)) - near(World.rectOf(b)))[0];
-        if (shelf) {
-          const can = shelf.product && shelf.count < Catalog.SHELF_CAPACITY[s.upgrades.shelves] && s.storage[shelf.product] > 0;
-          options.push(can ? ['📥 Restock', () => act('restock', { fixture: shelf.id }), 'good'] : ['🗄️ Shelf', () => UI.open('shelf', { id: shelf.id }), '']);
-        }
-        if (near(World.DOOR) <= 0.8) options.push([s.open ? '🔒 Close shop' : '🔓 Open shop', () => act('setOpen', { open: !s.open }), s.open ? 'bad' : 'good']);
-      }
-      if (near(World.DISPLAY) <= World.REACH) options.push(['🃏 Display case', () => UI.open('display'), '']);
+  /* ---------- action buttons, crosshair and hints ---------- */
+  let contextKey = '', contextAt = 0, options = [], aim = '', holding = null;
+  function startHold(o) {
+    stopHold();
+    if (!o) return;
+    o.fn();
+    if (o.hold) holding = setInterval(() => (options[0] && options[0].hold ? options[0].fn() : stopHold()), 230);
+  }
+  function stopHold() { clearInterval(holding); holding = null; }
+  addEventListener('pointerup', stopHold);
+  addEventListener('pointercancel', stopHold);
+
+  const cap = () => Catalog.SHELF_CAPACITY[S.shop.upgrades.shelves];
+  const fits = (f) => S.held && S.shop.storage[S.held] > 0 && f.count < cap() && (f.product === S.held || !f.count);
+  function describe(t) {
+    const s = S.shop, f = t.id && s.fixtures.find((x) => x.id === t.id);
+    if (t.kind === 'shelf' && f) return f.product ? `${Catalog.PRODUCTS[f.product].name} ${f.count}/${cap()} · $${s.prices[f.product]}` : 'Empty shelf';
+    return { counter: 'Register', display: 'Display case', door: s.open ? 'Open sign' : 'Closed sign', rack: 'Storage', delivery: 'Delivery' }[t.kind] || '';
+  }
+  // What you can do with one object you are standing at.
+  function actionsFor(t) {
+    const s = S.shop, out = [];
+    const add = (label, fn, cls = '', hold = false) => out.push({ label, fn, cls, hold });
+    if (t.kind === 'display') add('🃏 Display case', () => UI.open('display'));
+    if (S.role !== 'owner') return out;
+    if (t.kind === 'delivery') add('📦 Unpack', unpack, 'primary');
+    if (t.kind === 'door') add(s.open ? '🔒 Close shop' : '🔓 Open shop', () => act('setOpen', { open: !s.open }), s.open ? 'bad' : 'good');
+    if (t.kind === 'rack') add('📦 Take a carton', () => use(t), 'good');
+    if (t.kind === 'counter') {
+      if (toServe()) add('💵 Serve customer', goRegister, 'primary');
+      else add(s.queue.some((q) => q.wish) ? '🙋 Card request' : '🧾 Register', () => UI.open('counter'));
     }
-    const key = options.map((o) => o[0]).join('|');
+    if (t.kind === 'shelf') {
+      const f = s.fixtures.find((x) => x.id === t.id);
+      if (f && fits(f)) add('📥 Put in (hold)', () => stockOne(f.id), 'good', true);
+      else add('🗄️ Shelf & price', () => UI.open('shelf', { id: t.id }));
+    }
+    return out;
+  }
+  function context(now) {
+    if (now - contextAt < 120 || S.place) return;
+    contextAt = now;
+    let next = [];
+    aim = '';
+    if (!busy()) {
+      const seen = Render.pick().target;
+      if (seen && inReach(seen)) { next = actionsFor(seen); aim = describe(seen); }
+      // Standing right next to something is enough, even when not looking straight at it.
+      if (!next.length) {
+        const near = Render.targets().filter((t) => World.distToRect(S.pos.x, S.pos.y, t.rect) <= (t.kind === 'door' ? 0.8 : 1.1) && Math.abs(wrap(facing(centreOf(t)).yaw - S.cam.yaw)) < 1.25)
+          .sort((a, b) => World.distToRect(S.pos.x, S.pos.y, a.rect) - World.distToRect(S.pos.x, S.pos.y, b.rect));
+        for (const t of near) { next = actionsFor(t); if (next.length) break; }
+      }
+      next = next.slice(0, 1);
+      if (S.held) next.push({ label: '⬇ Put carton back', fn: putBack, cls: '' });
+    }
+    options = next;
+    const key = next.map((o) => o.label).join('|');
     if (key === contextKey) return;
     contextKey = key;
-    $('context').replaceChildren(...options.slice(0, 2).map(([text, fn, cls]) => UI.btn(text, fn, { class: cls })));
+    $('context').replaceChildren(...next.map((o) => {
+      const b = UI.h('button', { type: 'button', class: o.cls }, o.label);
+      const current = () => options.find((x) => x.label === o.label);
+      b.addEventListener('pointerdown', (e) => { if (o.hold) { e.preventDefault(); startHold(current()); } });
+      // Keyboard presses arrive as a click without a pointer (detail 0).
+      b.addEventListener('click', (e) => { const c = current(); if (c && (!c.hold || e.detail === 0)) c.fn(); });
+      return b;
+    }));
+  }
+
+  // One line that says what to do next, mainly for the first day.
+  function hint() {
+    const s = S.shop, el = $('hint');
+    let text = '';
+    if (S.role === 'owner' && !busy() && !S.place) {
+      const stocked = s.fixtures.some((f) => f.type === 'shelf' && f.count);
+      const space = s.fixtures.some((f) => f.type === 'shelf' && fits(f));
+      if (S.held) text = space ? 'Walk to a shelf and hold 📥 to put them in' : 'No shelf has room for this. Put the carton back.';
+      else if (toServe() && !s.employees.cashier) text = 'A customer is waiting at the register';
+      else if (s.deliveries.some((d) => d.arrived)) text = 'Your delivery is by the door';
+      else if (s.day === 1 && !s.open) text = stocked ? 'Tap the CLOSED sign at the door to open' : 'Take a carton from STORAGE (left wall)';
+    }
+    if (el.textContent !== text) el.textContent = text;
+    el.hidden = !text;
   }
 
   /* ---------- game loop ---------- */
-  let last = performance.now(), sentAt = 0, sent = { x: 0, y: 0, moving: false };
+  // With a panel down the right side, the middle of the view moves into the space that is left.
+  let shift = 0;
+  function viewShift(dt) {
+    const panel = Till.isOpen() ? $('till') : !$('sheet').hidden ? $('sheet') : null;
+    const side = panel && !panel.hidden && panel.offsetWidth < innerWidth * 0.8 && panel.offsetHeight > innerHeight * 0.7;
+    shift += ((side ? -panel.offsetWidth / innerWidth : 0) - shift) * Math.min(1, dt * 10);
+    return shift;
+  }
+  let last = performance.now(), sentAt = 0, sent = { x: 0, y: 0, moving: false, yaw: 0, hold: null }, stepClock = 0;
+  const SKINS = ['#f6d7b8', '#e8b48c', '#c98e62', '#9c6644', '#6b4128'], HAIRS = ['#221812', '#4a2f22', '#a5622a', '#e3c16f', '#8a8a96'];
+  const SHIRTS = ['#d9534f', '#3f8fd2', '#3aa864', '#d6a62c', '#8e5bc0', '#e0699f', '#4bb3a7', '#8c6d5a'];
   function frame(now) {
     requestAnimationFrame(frame);
-    const dt = Math.min(0.05, (now - last) / 1000);
+    const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    if (!S.shop) return;
-    const grid = World.grid(S.shop), t = now / 1000;
-    let sx = stick.x + (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
-    let sy = stick.y + (keys.has('s') || keys.has('arrowdown') ? 1 : 0) - (keys.has('w') || keys.has('arrowup') ? 1 : 0);
+    if (!S.shop) { $('joystick').style.visibility = ''; return; }
+    if (document.pointerLockElement && busy()) document.exitPointerLock();
+    const grid = World.grid(S.shop), t = now / 1000, seated = Till.isOpen();
+    const hideStick = seated || !$('sheet').hidden;
+    if (hideStick && stick.id !== null) joyEnd();
+    $('joystick').style.visibility = hideStick ? 'hidden' : '';
+    $('nav').style.visibility = $('context').style.visibility = seated ? 'hidden' : '';
+    // At the register the top bar would cover the customer's face on a sideways phone.
+    $('hud').style.visibility = seated && wide() && innerHeight <= 560 ? 'hidden' : '';
+    const key = (...k) => (k.some((x) => keys.has(x)) ? 1 : 0);
+    S.cam.yaw = wrap(S.cam.yaw + (key('arrowright') - key('arrowleft')) * 2.2 * dt);
+    let strafe = stick.x + key('d') - key('a'), ahead = -stick.y + key('w', 'arrowup') - key('s', 'arrowdown');
     let dx = 0, dy = 0, moving = false;
     const speed = World.SPEED * dt;
-    if (Math.hypot(sx, sy) > 0.15 && Net.up) {
-      // Screen directions turned into floor directions for the angled view.
-      const len = Math.max(1, Math.hypot(sx, sy));
-      sx /= len; sy /= len;
-      dx = (sx + sy) * 0.7071 * speed; dy = (sy - sx) * 0.7071 * speed;
-      S.path = null;
+    if (Math.hypot(strafe, ahead) > 0.15 && Net.up && !seated) {
+      const len = Math.max(1, Math.hypot(strafe, ahead)), sin = Math.sin(S.cam.yaw), cos = Math.cos(S.cam.yaw);
+      strafe /= len; ahead /= len;
+      dx = (sin * ahead + cos * strafe) * speed; dy = (-cos * ahead + sin * strafe) * speed;
+      S.path = null; S.turn = null;
     } else if (S.path && Net.up) {
       let left = speed;
       while (S.path.length && Math.hypot(S.path[0][0] - S.pos.x, S.path[0][1] - S.pos.y) < 0.06) S.path.shift();
@@ -378,58 +562,109 @@
         const vx = S.path[0][0] - S.pos.x, vy = S.path[0][1] - S.pos.y, d = Math.hypot(vx, vy);
         left = Math.min(left, d);
         dx = (vx / d) * left; dy = (vy / d) * left;
+        if (d > 0.3) S.turn = { yaw: heading(vx, vy), pitch: -0.3 };
       }
       if (!S.path.length) { S.path = null; const then = S.arrive; S.arrive = null; if (then) then(); }
     }
     if (dx || dy) {
       const [nx, ny] = World.step(grid, S.pos.x, S.pos.y, dx, dy);
       moving = Math.hypot(nx - S.pos.x, ny - S.pos.y) > 0.001;
-      if (dx - dy > 0.002) S.face = 1; else if (dx - dy < -0.002) S.face = 0;
       S.pos.x = nx; S.pos.y = ny;
       if (S.path) { S.stuck = moving ? 0 : S.stuck + dt; if (S.stuck > 0.4) S.path = null; }
     }
-    if (now - sentAt > 66 && (moving !== sent.moving || Math.hypot(S.pos.x - sent.x, S.pos.y - sent.y) > 0.01)) {
+    if (S.turn) {
+      const k = Math.min(1, dt * 9), dyaw = wrap(S.turn.yaw - S.cam.yaw), dp = S.turn.pitch - S.cam.pitch;
+      S.cam.yaw = wrap(S.cam.yaw + dyaw * k); S.cam.pitch += dp * k;
+      if (Math.abs(dyaw) + Math.abs(dp) < 0.01) S.turn = null;
+    }
+    if (moving) stepClock += dt * 11;
+
+    const yaw = Math.round(S.cam.yaw * 100) / 100;
+    if (now - sentAt > 66 && (moving !== sent.moving || S.held !== sent.hold || Math.abs(wrap(yaw - sent.yaw)) > 0.05 || Math.hypot(S.pos.x - sent.x, S.pos.y - sent.y) > 0.01)) {
       sentAt = now;
-      sent = { x: S.pos.x, y: S.pos.y, moving };
-      Net.send({ t: 'move', x: Math.round(S.pos.x * 100) / 100, y: Math.round(S.pos.y * 100) / 100, moving, face: S.face });
+      sent = { x: S.pos.x, y: S.pos.y, moving, yaw, hold: S.held };
+      Net.send({ t: 'move', x: Math.round(S.pos.x * 100) / 100, y: Math.round(S.pos.y * 100) / 100, moving, face: Math.sin(yaw) >= 0 ? 1 : 0, yaw, hold: S.held });
     }
 
     const ease = Math.min(1, dt * 12);
-    const smooth = (e) => { if (e.tx === undefined) return; if (Math.hypot(e.tx - e.x, e.ty - e.y) > 3) { e.x = e.tx; e.y = e.ty; } else { e.x += (e.tx - e.x) * ease; e.y += (e.ty - e.y) * ease; } };
+    const smooth = (e) => {
+      if (e.tx === undefined) return;
+      if (Math.hypot(e.tx - e.x, e.ty - e.y) > 3) { e.x = e.tx; e.y = e.ty; } else { e.x += (e.tx - e.x) * ease; e.y += (e.ty - e.y) * ease; }
+      e.yaw = wrap(e.yaw + wrap(e.tyaw - e.yaw) * ease);
+    };
     const bubble = (id) => { const m = S.emotes[id]; return m && now - m.at < 2600 ? m : null; };
     const actors = [];
-    const addPlayer = (id, p, info, ring) => {
+    // Nobody is drawn inside your own eyes.
+    const add = (a) => { if (Math.hypot(a.x - S.pos.x, a.y - S.pos.y) > 0.3) actors.push(a); };
+    for (const [id, o] of S.others) {
+      if (o.x === null) continue;
+      smooth(o);
       const m = bubble(id);
-      actors.push({ x: p.x, y: p.y, moving: p.moving, face: p.face, anim: p.anim, phase: ring === '#ffb347' ? 0 : 2, look: info.look, name: info.name, ring, nameColor: ring, emote: m && m.e ? { e: m.e, age: (now - m.at) / 2600 } : null, bubble: m && m.say });
-    };
-    addPlayer(S.me.id, { x: S.pos.x, y: S.pos.y, moving, face: S.face, anim: S.myAnim }, S.me, '#ffb347');
-    for (const [id, o] of S.others) if (o.x !== null) { smooth(o); addPlayer(id, o, o, '#5fc8ff'); }
-    for (const c of S.customers.values()) { smooth(c); actors.push({ x: c.x, y: c.y, moving: c.moving, face: c.face, tint: c.tint, phase: c.phase, bubble: c.bubble || null, bag: c.bag }); }
+      add({ x: o.x, y: o.y, yaw: o.yaw || 0, moving: o.moving, anim: o.anim, phase: 2, hold: o.hold, look: o.look, name: o.name, nameColor: '#5fc8ff', emote: m && m.e ? { e: m.e, age: (now - m.at) / 2600 } : null, bubble: m && m.say });
+    }
+    for (const c of S.customers.values()) {
+      smooth(c);
+      if (!c.moving) {
+        // Waiting people face the counter or the person ahead; browsers face the shelf.
+        const shelf = S.shop.fixtures.find((f) => f.type === 'shelf' && World.distToRect(c.x, c.y, World.rectOf(f)) <= 0.7);
+        if (Math.abs(c.y - World.QUEUE[0][1]) < 0.15 && c.x < 7) c.tyaw = c.x < 3.1 ? 0 : -Math.PI / 2;
+        else if (shelf) c.tyaw = heading(shelf.x + 0.5 - c.x, shelf.y + 0.5 - c.y);
+      }
+      const tint = c.tint || 0;
+      add({ x: c.x, y: c.y, yaw: c.yaw, moving: c.moving, phase: c.phase, seed: c.seed || (c.seed = Math.floor(c.phase * 99991) + tint * 7), bubble: c.bubble || null, bag: c.bag && c.moving, look: { shirt: SHIRTS[tint % 8], skin: SKINS[(tint * 3 + 1) % 5], hair: HAIRS[(tint * 7 + 2) % 5] } });
+    }
     for (const e of S.staff.values()) {
       smooth(e);
-      actors.push({ x: e.x, y: e.y, moving: e.moving, face: e.face, anim: e.anim, phase: e.phase, look: { skin: '#e8b48c', shirt: '#2a2f5c', hair: '#4a2f22', hat: true }, name: Catalog.STAFF[e.role].name, nameColor: '#b9bcd8' });
+      if (!e.moving && e.role === 'cashier') e.tyaw = Math.PI;
+      add({ x: e.x, y: e.y, yaw: e.yaw, moving: e.moving, anim: e.anim, phase: e.phase, look: { skin: '#e8b48c', shirt: '#2a2f5c', hair: '#4a2f22', hat: true }, name: Catalog.STAFF[e.role].name, nameColor: '#b9bcd8' });
     }
     const marks = [];
-    if (S.shop.queue && S.shop.queue.length) marks.push({ kind: 'counter', x: World.COUNTER.x + 0.5, y: World.COUNTER.y + 0.5, z: 62, text: `💵 ${S.shop.queue.length}` });
-    if (S.role === 'owner' && S.shop.deliveries.some((d) => d.arrived)) marks.push({ kind: 'delivery', x: 0.5, y: World.DELIVERY.y + 0.5, z: 46, text: '📦 UNPACK' });
-    Render.draw({ shop: S.shop, actors, marks, ghost: ghost(), focus: S.pos, t, dt });
+    const paying = (S.shop.queue || []).length;
+    if (paying && !seated) marks.push({ kind: 'counter', x: World.COUNTER.x + 1, y: World.COUNTER.y + 0.5, h: 1.75, text: `💵 ${paying}` });
+    if (S.role === 'owner' && !seated) {
+      if (S.shop.deliveries.some((d) => d.arrived)) marks.push({ kind: 'delivery', x: 0.5, y: World.DELIVERY.y + 0.5, h: 1.3, text: '📦 UNPACK' });
+      else if (S.shop.day === 1 && !S.shop.open && !S.held && !S.shop.fixtures.some((f) => f.type === 'shelf' && f.count)) marks.push({ kind: 'rack', x: 0.2, y: 2, h: 2.2, text: 'START HERE' });
+    }
+    const me = S.me.look;
+    const push = S.pushAt && now - S.pushAt < 200 ? (now - S.pushAt) / 200 : 0;
+    Render.draw({
+      shop: S.shop, actors, marks, t, moving, items: S.role === 'owner' ? Till.onCounter() : [], ghost: ghost(),
+      camera: { x: S.pos.x, z: S.pos.y, yaw: S.cam.yaw, pitch: S.cam.pitch, shift: viewShift(dt), bob: moving ? Math.sin(stepClock) * 0.025 : 0 },
+      held: S.held ? { product: S.held, count: S.shop.storage[S.held] || 0 } : null, push, skin: me.skin, shirt: me.shirt,
+      aim: busy() || S.place && !document.pointerLockElement ? null : aim,
+    });
     context(now);
+    hint();
   }
 
   const App = {
     S, act,
     leave: goHome,
-    unpack: () => { UI.close(); goUse(targets().find((o) => o.kind === 'delivery'), () => act('unpack')); },
+    hold: holdCarton,
+    putBack,
+    atRegister: () => World.distToRect(S.pos.x, S.pos.y, World.COUNTER) <= World.REACH,
+    register: () => { UI.close(); goRegister(); },
+    lookTill,
+    unpack: () => { UI.close(); goUse(findTarget('delivery'), unpack); },
     visit: (code) => { if (!code.trim()) return UI.toast('Enter a visit code', 'bad'); S.want = null; request({ t: 'visit', code }, 'entered'); },
     openPacks: async (set, packs) => { S.finalReveal = null; if (await act('openPacks', { set, packs })) { UI.close(); UI.renderOverlay(); } },
     startPlacing: (item) => { S.place = { item }; UI.close(); placingBar(); },
     startMoving: () => { S.place = { id: null }; UI.close(); placingBar(); },
   };
   UI.init(App);
-  Render.init($('world'));
+  Till.init(App);
+  if (!Render.init($('world'), $('labels'))) UI.toast('This device cannot show 3D graphics (WebGL is off).', 'bad');
   renderHome();
   Net.connect();
   requestAnimationFrame(frame);
-  // Read-only handle for automated browser tests.
-  window.__foil = { S, screen: (x, y, z) => Render.toScreen(x, y, z), marks: () => Render.marks() };
+  // Handle for automated browser tests.
+  window.__foil = {
+    S,
+    point: (kind, id) => Render.targetPoint(kind, id),
+    quality: (level) => Render.quality(level),
+    aim: (kind, id) => { const t = findTarget(kind, id); if (t) { Object.assign(S.cam, facing(centreOf(t))); S.turn = null; } return !!t; },
+    pick: (x, y) => { const h = Render.pick(x, y); return { kind: h.target && h.target.kind, ground: h.ground }; },
+    project: (x, y, z) => Render.project(x, y, z),
+    marks: () => Render.marks(),
+  };
 })();

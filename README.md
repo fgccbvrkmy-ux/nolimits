@@ -26,15 +26,21 @@ Needs Node.js 22.13 or newer. Nothing to install.
     node server.js          # then open http://localhost:3000
 
 ## How to play
-1. Enter a name and create a shop. Send your friend the link or the 6-digit code (top bar).
-2. Tap a shelf to stock it, then tap the Closed sign to open.
-3. Customers queue at the counter. Walk there and ring them up.
-4. Order booster boxes under Stock, unpack them at the door, sell the packs or open them.
-5. Together: open packs together, Rare Pull-off, trading, card tournament, compare, challenges, visits.
-6. Build: shelves, decorations, expansions, upgrades, employees.
+You walk through the shop in first person.
 
-Controls: tap or click to walk and use things, joystick on touch screens, WASD or arrows on PC,
-E for the yellow action button, Esc to close.
+1. Enter a name and create a shop. Send your friend the link or the 6-digit code (top bar).
+2. Take a carton from the storage rack on the left wall. Walk to a shelf and hold the green button to put items in.
+3. Tap the Closed sign on the door to open.
+4. Customers line up at the counter. Serve them: scan every item, then count out the change or type the card amount.
+5. Order booster boxes on your phone (Order), carry them in from the door, sell the packs or tear them open.
+6. Together: open packs together, Rare Pull-off, trading, card tournament, compare, challenges, visits.
+7. Build: shelves, decorations, expansions, upgrades, employees.
+
+Phones play **sideways** (landscape): joystick bottom left, action buttons bottom right, menu top right. Held upright, the game asks you to turn the phone (you can still choose to play upright). Android turns itself if the browser allows it; on an iPhone, switch off the rotation lock.
+
+Touch: joystick to walk, drag to look around, tap things to use them.
+PC: WASD to walk, click empty space to look with the mouse (or drag), click or E to use, Q to put a carton back,
+arrow keys to walk and turn, Esc to close. The 3D view needs WebGL.
 
 ## Good to know
 - The shop runs only while an owner is in it. Nothing happens to it while you are away.

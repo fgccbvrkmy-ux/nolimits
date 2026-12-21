@@ -13,6 +13,9 @@ const isReservedCard = (room, id) => room.customers.some((c) => c.basket.some((i
 const inside = (room) => room.customers.filter((c) => c.state !== 'leave').length;
 const queued = (room) => room.customers.filter((c) => c.state === 'queue').sort((a, b) => a.queuedAt - b.queuedAt);
 
+// Who is serving this customer right now, if anyone. A claim ends when its owner leaves or after 90 seconds.
+const claimedBy = (room, c) => (c.claim && room.conns && room.conns.has(c.claim.by) && Date.now() - c.claim.at < 90000 ? c.claim.by : null);
+
 function appeal(s) {
   const decor = Math.min(150, s.fixtures.reduce((n, f) => n + (f.type === 'decor' ? C.DECOR[f.kind].appeal : 0), 0));
   return (0.5 + s.rep / 100) * (1 + decor / 150 + s.upgrades.lighting * 0.15 + (s.employees.promoter ? 0.35 : 0) + (C.levelFor(s.xp) - 1) * 0.05);
@@ -196,7 +199,7 @@ function tickCustomers(room, now, dt) {
     } else if (c.state === 'queue') {
       const spot = Math.min(line.indexOf(c), W.QUEUE.length - 1);
       if (spot >= 0 && spot !== c.spot) { c.spot = spot; walkTo(room, c, { type: 'spot', x: W.QUEUE[spot][0], y: W.QUEUE[spot][1] }); }
-      c.patience -= dt;
+      if (!claimedBy(room, c)) c.patience -= dt;
       if (c.patience <= 0) {
         s.rep = Math.max(0, s.rep - 2); s.today.lost++; room.touch('rep', 'today');
         leaveShop(room, c, 'Too slow! 😠');
@@ -254,7 +257,7 @@ function tickStaff(room, now, dt) {
     if (room.unpaid[role]) continue;
     e.wait -= dt;
     if (role === 'cashier' && e.wait <= 0) {
-      const c = queued(room).find((x) => x.basket.length && !x.path.length);
+      const c = queued(room).find((x) => x.basket.length && !x.path.length && !claimedBy(room, x));
       if (c) { checkout(room, c, null); e.wait = 3.5 - s.upgrades.register * 0.8; e.busyUntil = now + 800; }
       else e.wait = 0.5;
     } else if (role === 'stocker' && !e.path.length) {
@@ -288,7 +291,7 @@ function tick(room, now, dt) {
 const queueView = (room) => queued(room).map((c) => ({
   id: c.id, name: c.name, total: total(c), wish: c.wish,
   items: c.basket.map((i) => ({ label: i.label, qty: i.qty, price: i.price, card: i.card })),
-  left: Math.round(c.patience), max: c.maxPatience,
+  left: Math.round(c.patience), max: c.maxPatience, claimedBy: claimedBy(room, c),
 }));
 
-module.exports = { tick, spawn, checkout, restock, unpack, dropShelf, layoutChanged, queued, queueView, isReservedCard, reservedOnShelf, appeal };
+module.exports = { tick, spawn, checkout, restock, unpack, dropShelf, layoutChanged, queued, queueView, isReservedCard, reservedOnShelf, claimedBy, appeal };
