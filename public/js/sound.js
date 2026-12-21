@@ -6,7 +6,8 @@ const Sound = (() => {
   // Phones only allow sound after a touch.
   const wake = () => {
     if (!ctx) { const A = window.AudioContext || window.webkitAudioContext; if (A) ctx = new A(); }
-    if (ctx && ctx.state === 'suspended') ctx.resume();
+    // iPhones also report "interrupted" after a call or an app switch.
+    if (ctx && ctx.state !== 'running') { const p = ctx.resume(); if (p && p.catch) p.catch(() => {}); }
   };
   for (const type of ['pointerdown', 'touchend', 'click', 'keydown']) addEventListener(type, wake, true);
   function tone(freq, at, len, type = 'square', gain = 0.05, to = null) {
@@ -36,6 +37,7 @@ const Sound = (() => {
     // Better cards get a longer, higher fanfare.
     reveal: (rank) => { [523, 659, 784, 1047, 1319].slice(0, 1 + rank).forEach((f, i) => tone(f, i * 0.085, 0.2, 'triangle', 0.09)); },
     get muted() { return muted; },
+    get context() { return ctx; },
     toggle() { muted = !muted; try { localStorage.setItem('foil.muted', muted ? '1' : '0'); } catch {} return muted; },
   };
 })();

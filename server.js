@@ -15,7 +15,7 @@ const { fail, clean, cleanLook, GameError } = model;
 
 const FILES = {
   '/': 'public/index.html', '/style.css': 'public/style.css', '/manifest.json': 'public/manifest.json', '/icon.svg': 'public/icon.svg',
-  '/js/net.js': 'public/js/net.js', '/js/cardart.js': 'public/js/cardart.js', '/js/render.js': 'public/js/render.js', '/js/gl.js': 'public/js/gl.js', '/js/till.js': 'public/js/till.js', '/js/sound.js': 'public/js/sound.js', '/js/ui.js': 'public/js/ui.js', '/js/main.js': 'public/js/main.js',
+  '/js/net.js': 'public/js/net.js', '/js/cardart.js': 'public/js/cardart.js', '/js/render.js': 'public/js/render.js', '/js/gl.js': 'public/js/gl.js', '/js/till.js': 'public/js/till.js', '/js/sound.js': 'public/js/sound.js', '/js/music.js': 'public/js/music.js', '/js/ui.js': 'public/js/ui.js', '/js/main.js': 'public/js/main.js',
   '/shared/catalog.js': 'shared/catalog.js', '/shared/world.js': 'shared/world.js',
 };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/manifest+json', '.svg': 'image/svg+xml' };

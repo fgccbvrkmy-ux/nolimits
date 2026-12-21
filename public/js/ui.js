@@ -344,6 +344,7 @@ const UI = (() => {
         h('div', { class: 'row' }, name, btn('Rename', () => { name.blur(); act('rename', { name: name.value }); })),
         h('div', { class: 'row wrap', style: 'margin-top:10px' },
           btn(Sound.muted ? '🔇 Sound off' : '🔊 Sound on', () => { Sound.toggle(); renderSheet(true); }, { class: 'small', id: 'sound' }),
+          btn(Music.on && !Sound.muted ? '🎵 Music on' : '🎵 Music off', () => { if (Sound.muted) { Sound.toggle(); if (!Music.on) Music.toggle(); } else Music.toggle(); renderSheet(true); }, { class: 'small', id: 'music' }),
           btn('New invite code', () => { if (confirm('The old code and link stop working. Continue?')) act('newCode'); }, { class: 'small' }),
           friend && s.owner === S.me.id && btn(`Remove ${friend.name}`, () => { if (confirm(`Remove ${friend.name} from this shop?`)) act('removePartner'); }, { class: 'small bad' }),
           btn('Main menu', () => App.leave(), { class: 'small ghost' })),

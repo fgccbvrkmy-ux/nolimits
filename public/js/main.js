@@ -536,6 +536,7 @@
     requestAnimationFrame(frame);
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
+    Music.want(S.shop ? (S.shop.open ? 'open' : 'calm') : null);
     if (!S.shop) { $('joystick').style.visibility = ''; return; }
     if (document.pointerLockElement && busy()) document.exitPointerLock();
     const grid = World.grid(S.shop), t = now / 1000, seated = Till.isOpen();
