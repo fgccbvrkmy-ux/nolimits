@@ -7,7 +7,7 @@ const Till = (() => {
 
   function units(q) {
     const out = [];
-    for (const it of q.items) for (let i = 0; i < it.qty; i++) out.push({ label: it.label, price: it.price, card: it.card });
+    for (const it of q.items) for (let i = 0; i < it.qty; i++) out.push({ label: it.label, price: it.price, card: it.card, grade: it.grade });
     return out;
   }
   function payment(q) {
@@ -20,7 +20,7 @@ const Till = (() => {
 
   async function open(q) {
     if (job) return;
-    job = { id: q.id, name: q.name, total: q.total, items: units(q), scanned: new Set(), given: [], typed: '', busy: true, ...payment(q) };
+    job = { id: q.id, name: q.name, total: q.total, items: units(q), scanned: new Set(), given: [], typed: '', busy: true, kind: q.kind, haggle: q.haggle, ...payment(q) };
     const mine = job;
     UI.close();
     const ok = await App.act('claim', { customer: q.id });
@@ -54,13 +54,34 @@ const Till = (() => {
   function render() {
     if (!job || job.busy) return;
     const { h, btn } = UI, root = el();
-    const all = job.scanned.size === job.items.length;
+    const all = job.scanned.size === job.items.length && !job.haggle;
     if (job.looking !== all) { job.looking = all; App.lookTill(all); }
     const receipt = h('div', { class: 'receipt' },
       [...job.scanned].map((i) => h('div', { class: 'row' }, h('span', { class: 'grow' }, job.items[i].label), h('span', {}, `$${job.items[i].price}`))),
-      !job.scanned.size && h('div', { class: 'dim' }, 'Tap each item to scan it.'));
+      !job.scanned.size && h('div', { class: 'dim' }, 'Tap each item to scan it.'),
+      all && job.deal && h('div', { class: 'row' }, h('span', { class: 'grow' }, '🤝 Agreed price'), h('span', {}, `$${job.total}`)));
     let body;
-    if (!all) {
+    if (job.haggle) {
+      const g = job.haggle, say = async (answer) => {
+        const mine = job;
+        job.busy = true;
+        await App.act('haggle', { customer: job.id, answer });
+        if (job !== mine) return;
+        // The new total arrives with the shop's next update; wait for it.
+        for (let i = 0; i < 40 && job === mine; i++) {
+          const q = S.shop.queue.find((x) => x.id === mine.id);
+          if (!q) { shut(); return UI.toast('They walked off. Too bad!', 'bad'); }
+          if (!q.haggle) { Object.assign(mine, { total: q.total, haggle: null, busy: false, deal: q.total !== g.full, ...payment(q) }); Sound.coin(); return render(); }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        if (job === mine) { mine.busy = false; render(); }
+      };
+      body = h('div', { class: 'haggle' }, h('p', { class: 'customer-pays' }, `${job.name} wants to haggle: `, h('b', {}, `$${g.offer}`), ` instead of $${g.full}`),
+        btn(`🤝 Accept $${g.offer}`, () => say('yes'), { class: 'good', 'data-haggle': 'yes' }),
+        btn(`⚖️ Meet at $${g.middle}`, () => say('middle'), { class: 'primary', 'data-haggle': 'middle' }),
+        btn(`✋ Full price $${g.full}`, () => say('no'), { class: 'bad', 'data-haggle': 'no' }),
+        h('p', { class: 'dim' }, 'Meeting in the middle usually works. Insisting on the full price can cost you the sale.'));
+    } else if (!all) {
       body = h('div', { class: 'scan' }, job.items.map((it, i) => job.scanned.has(i) ? null : h('button', { type: 'button', class: 'item', 'data-scan': i, on: { click: () => { job.scanned.add(i); Sound.beep(); render(); } } },
         it.card ? h('img', { src: CardArt.url(Catalog.card(it.card)), alt: '' }) : h('span', { class: 'box-art', style: `background:${(Object.values(Catalog.PRODUCTS).find((p) => p.name === it.label) || {}).color || '#888'}` }),
         h('span', {}, it.label))));
@@ -89,7 +110,7 @@ const Till = (() => {
     }
     const waiting = S.shop.queue.filter((q) => q.id !== job.id).length;
     root.replaceChildren(
-      h('div', { class: 'row head' }, h('h2', { class: 'grow' }, `🧾 ${job.name}`), waiting > 0 && h('span', { class: 'dim' }, `${waiting} more waiting`), btn('✕', cancel, { class: 'small ghost', 'aria-label': 'Close register' })),
+      h('div', { class: 'row head' }, h('h2', { class: 'grow' }, `🧾 ${Catalog.PEOPLE[job.kind || 'regular'].icon} ${job.name}`), waiting > 0 && h('span', { class: 'dim' }, `${waiting} more waiting`), btn('✕', cancel, { class: 'small ghost', 'aria-label': 'Close register' })),
       receipt,
       h('div', { class: 'row total' }, h('span', { class: 'grow' }, all ? 'TOTAL' : `Scanned ${job.scanned.size} of ${job.items.length}`), h('b', { id: 'till-total' }, `$${all ? job.total : sumScanned()}`)),
       body);

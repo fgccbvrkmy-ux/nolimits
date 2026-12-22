@@ -11,11 +11,12 @@ const { Hub } = require('./server/hub.js');
 const { publicPlayer } = require('./server/room.js');
 const actions = require('./server/actions.js');
 const model = require('./server/model.js');
+const G = require('./server/goals.js');
 const { fail, clean, cleanLook, GameError } = model;
 
 const FILES = {
   '/': 'public/index.html', '/style.css': 'public/style.css', '/manifest.json': 'public/manifest.json', '/icon.svg': 'public/icon.svg',
-  '/js/net.js': 'public/js/net.js', '/js/cardart.js': 'public/js/cardart.js', '/js/render.js': 'public/js/render.js', '/js/gl.js': 'public/js/gl.js', '/js/till.js': 'public/js/till.js', '/js/sound.js': 'public/js/sound.js', '/js/music.js': 'public/js/music.js', '/js/city.js': 'public/js/city.js', '/js/opener.js': 'public/js/opener.js', '/js/ui.js': 'public/js/ui.js', '/js/main.js': 'public/js/main.js',
+  '/js/net.js': 'public/js/net.js', '/js/cardart.js': 'public/js/cardart.js', '/js/render.js': 'public/js/render.js', '/js/gl.js': 'public/js/gl.js', '/js/till.js': 'public/js/till.js', '/js/sound.js': 'public/js/sound.js', '/js/music.js': 'public/js/music.js', '/js/city.js': 'public/js/city.js', '/js/opener.js': 'public/js/opener.js', '/js/ui.js': 'public/js/ui.js', '/js/main.js': 'public/js/main.js', '/js/fx.js': 'public/js/fx.js', '/js/market.js': 'public/js/market.js', '/js/goals.js': 'public/js/goals.js', '/js/i18n.js': 'public/js/i18n.js',
   '/shared/catalog.js': 'shared/catalog.js', '/shared/world.js': 'shared/world.js',
 };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/manifest+json', '.svg': 'image/svg+xml' };
@@ -97,7 +98,41 @@ function start(env = process.env) {
     }
     return out;
   };
-  const welcome = async (conn, extra) => conn.send({ t: 'welcome', temporary, you: conn.player ? publicPlayer(conn.player) : null, shops: conn.player ? await listShops(conn.player) : [], ...extra });
+  const welcome = async (conn, extra) => conn.send({ t: 'welcome', temporary, you: conn.player ? publicPlayer(conn.player, hub) : null, market: hub.economy.marketMsg(), shops: conn.player ? await listShops(conn.player) : [], ...extra });
+
+  // Remembers which connection belongs to a player, so messages reach them in any shop.
+  async function online(conn) {
+    if (!conn.player || conn.closed) return;
+    const old = hub.online.get(conn.player.id);
+    hub.online.set(conn.player.id, conn);
+    await hub.friendCode(conn.player);
+    G.daily(hub, conn.player);
+    if (!old) for (const id of conn.player.friends) hub.tell(id, `👋 ${conn.player.name} is online`, 'friend');
+  }
+  async function friendList(p) {
+    const one = async (id) => {
+      const f = await hub.getPlayer(id);
+      if (!f) return null;
+      const c = hub.online.get(id), shop = f.shops.length ? await hub.getRoom(f.shops[0]) : null;
+      return { id, name: f.name, look: f.look, online: !!c, at: c && c.room ? c.room.s.name : null, shop: shop ? { name: shop.s.name, level: C.levelFor(shop.s.xp) } : null, mine: !!shop && shop.s.members.includes(p.id) };
+    };
+    const load = async (ids) => (await Promise.all(ids.map(one))).filter(Boolean);
+    return { t: 'friends', code: p.code, friends: (await load(p.friends)).sort((a, b) => b.online - a.online || a.name.localeCompare(b.name)), requests: await load(p.requests) };
+  }
+  const refreshFriends = async (id) => { const c = hub.online.get(id); if (c) c.send(await friendList(c.player)); };
+  function befriend(a, b) {
+    for (const [x, y] of [[a, b], [b, a]]) { if (!x.friends.includes(y.id)) x.friends.push(y.id); x.requests = x.requests.filter((i) => i !== y.id); hub.touchPlayer(x); hub.tell(x.id, `🎉 You and ${y.name} are friends now`, 'good'); }
+  }
+  // Walking into somebody else's shop.
+  function look(conn, room) {
+    const me = conn.player, role = room.s.members.includes(me.id) ? 'owner' : 'visitor';
+    if (role === 'visitor' && room.conns.size >= 8) fail('That shop is too crowded right now');
+    enter(conn, room, role);
+    if (role !== 'visitor') return;
+    room.event(`👀 ${me.name} is visiting your shop`, 'info', me.id);
+    me.visited = me.visited || {};
+    if (!me.visited[room.s.id]) { me.visited[room.s.id] = 1; G.track(hub, me, 'visits'); }
+  }
 
   const needPlayer = (conn) => conn.player || fail('Choose a name first');
   const codeGuard = (conn) => {
@@ -119,6 +154,7 @@ function start(env = process.env) {
         conn.player = found ? await hub.getPlayer(found.player) : null;
         conn.token = conn.player ? token : null;
         badToken = !conn.player;
+        await online(conn);
       }
       await welcome(conn, { token: conn.token || undefined, badToken });
     },
@@ -135,6 +171,7 @@ function start(env = process.env) {
       conn.token = crypto.randomBytes(24).toString('base64url');
       hub.addPlayer(conn.player);
       hub.put('token:' + sha(conn.token), { player: conn.player.id });
+      await online(conn);
       await hub.flush();
       await welcome(conn, { token: conn.token });
     },
@@ -161,7 +198,7 @@ function start(env = process.env) {
       const room = await mapped('invite', code);
       let joined = false;
       if (!room.s.members.includes(me.id)) {
-        if (room.s.members.length >= 2) fail('This shop already has two owners. Ask for the visit code to look around.');
+        if (room.s.members.length >= room.s.seats) fail(room.s.seats === 2 ? 'This shop already has two owners. Ask for the visit code to look around.' : 'This shop has no free place for another owner.');
         room.s.members.push(me.id);
         room.members.set(me.id, me);
         me.shops.unshift(room.s.id);
@@ -178,10 +215,7 @@ function start(env = process.env) {
       const me = needPlayer(conn);
       codeGuard(conn);
       const room = await mapped('visit', String(m.code || '').toUpperCase().replace(/[^A-Z0-9]/g, ''));
-      const role = room.s.members.includes(me.id) ? 'owner' : 'visitor';
-      if (role === 'visitor' && room.conns.size >= 8) fail('That shop is too crowded right now');
-      enter(conn, room, role);
-      if (role === 'visitor') room.event(`👀 ${me.name} is visiting your shop`, 'info', me.id);
+      look(conn, room);
     },
     async enter(conn, m) {
       const me = needPlayer(conn);
@@ -199,9 +233,78 @@ function start(env = process.env) {
       if (conn.room) conn.room.flushNet();
       conn.send({ t: 'ok', rid: m.rid });
     },
+    // Which list this player is looking at right now; it is kept up to date while they do.
+    browse(conn, m) {
+      needPlayer(conn);
+      conn.browsing = m.view === 'lots' || m.view === 'offers' ? m.view : null;
+      if (conn.browsing) hub.economy.sendView(conn, conn.browsing);
+    },
+    async friends(conn) { conn.send(await friendList(needPlayer(conn))); },
+    async friendAdd(conn, m) {
+      const me = needPlayer(conn);
+      codeGuard(conn);
+      let other = null;
+      // By friend code, or straight away somebody who is in the same shop.
+      if (m.id) other = conn.room && conn.room.conns.has(m.id) ? conn.room.conns.get(m.id).player : null;
+      else { const found = await hub.get('friend:' + String(m.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '')); other = found && found.player ? await hub.getPlayer(found.player) : null; }
+      if (!other) fail('No player uses that friend code');
+      if (other.id === me.id) fail('That is your own code');
+      if (me.friends.includes(other.id)) fail(`${other.name} is your friend already`);
+      if (me.friends.length >= 100 || other.friends.length >= 100) fail('The friends list is full');
+      if (me.requests.includes(other.id)) befriend(me, other);
+      else {
+        if (!other.requests.includes(me.id)) { if (other.requests.length >= 50) fail('The friends list is full'); other.requests.push(me.id); hub.touchPlayer(other); }
+        hub.tell(other.id, `🤝 ${me.name} wants to be your friend`, 'friend');
+        hub.tell(me.id, `🤝 Asked ${other.name}`, 'good');
+      }
+      await refreshFriends(other.id);
+      conn.send(await friendList(me));
+    },
+    async friendAnswer(conn, m) {
+      const me = needPlayer(conn);
+      if (!me.requests.includes(m.id)) fail('That request is gone');
+      const other = await hub.getPlayer(m.id);
+      if (m.accept && other) befriend(me, other); else { me.requests = me.requests.filter((i) => i !== m.id); hub.touchPlayer(me); }
+      if (other) await refreshFriends(other.id);
+      conn.send(await friendList(me));
+    },
+    async friendRemove(conn, m) {
+      const me = needPlayer(conn), other = me.friends.includes(m.id) ? await hub.getPlayer(m.id) : null;
+      if (!other) fail('That is not one of your friends');
+      me.friends = me.friends.filter((i) => i !== m.id); other.friends = other.friends.filter((i) => i !== me.id);
+      hub.touchPlayer(me); hub.touchPlayer(other);
+      await refreshFriends(other.id);
+      conn.send(await friendList(me));
+    },
+    async friendVisit(conn, m) {
+      const me = needPlayer(conn), other = me.friends.includes(m.id) ? await hub.getPlayer(m.id) : fail('That is not one of your friends');
+      const room = other && other.shops.length ? await hub.getRoom(other.shops[0]) : null;
+      if (!room) fail('Your friend has no shop yet');
+      look(conn, room);
+    },
+    // "Come over": the friend gets a message they can tap.
+    async friendCall(conn, m) {
+      const me = needPlayer(conn);
+      if (!me.friends.includes(m.id)) fail('That is not one of your friends');
+      if (!conn.room) fail('You are not in a shop');
+      if (!allow('call:' + me.id, 6, 60000)) fail('One moment…');
+      const c = hub.online.get(m.id);
+      if (!c) fail('Your friend is offline');
+      // Only owners may hand out a place in the shop.
+      const s = conn.room.s, seat = conn.role === 'owner' && !!m.own && s.members.length < s.seats && !s.members.includes(m.id);
+      c.send({ t: 'call', from: me.name, shop: s.name, visit: s.visitCode, join: seat ? s.inviteCode : null });
+      hub.tell(me.id, `📨 Invited ${c.player.name}`, 'good');
+    },
+    directory(conn) {
+      needPlayer(conn);
+      const listed = hub.economy.w.listed || {};
+      for (const room of hub.live) if (room.s.listed) hub.listShop(room);
+      const busy = new Map([...hub.live].map((r) => [r.s.id, r.conns.size]));
+      conn.send({ t: 'directory', list: Object.entries(listed).filter(([id]) => !conn.player.shops.includes(id)).map(([id, x]) => ({ ...x, here: busy.get(id) || 0 })).sort((a, b) => b.here - a.here || b.at - a.at).slice(0, 40) });
+    },
     move(conn, m) { if (conn.room) conn.room.move(conn, m); },
     emote(conn, m) {
-      if (conn.room && C.EMOTES.includes(m.e) && allow('emote:' + conn.player.id, 8, 4000)) conn.room.broadcast({ t: 'emote', id: conn.player.id, e: m.e });
+      if (conn.room && C.EMOTES.includes(m.e) && allow('emote:' + conn.player.id, 8, 4000)) { conn.room.broadcast({ t: 'emote', id: conn.player.id, e: m.e }); G.track(hub, conn.player, 'emotes'); }
     },
     chat(conn, m) {
       const text = clean(m.text, 160);
@@ -240,6 +343,7 @@ function start(env = process.env) {
     ws.on('close', () => {
       conn.closed = true;
       if (conn.room) conn.room.leave(conn);
+      if (conn.player && hub.online.get(conn.player.id) === conn) hub.online.delete(conn.player.id);
     });
   });
 
@@ -251,6 +355,7 @@ function start(env = process.env) {
       for (const room of hub.live) {
         try { room.tick(now, dt); } catch (e) { console.error('tick', room.s.id, e); }
       }
+      try { hub.economy.tick(now); } catch (e) { console.error('economy', e); }
     }, 90),
     setInterval(() => hub.flush().catch((e) => {
       console.error('save failed', e.message);
@@ -275,7 +380,7 @@ function start(env = process.env) {
   })());
 
   // Fail at start-up, visibly, if the storage settings are wrong.
-  return store.get('health').then(() => new Promise((resolve) => server.listen(Number(env.PORT ?? 3000), env.HOST || '0.0.0.0', () => resolve({ server, hub, store, close, port: server.address().port }))));
+  return store.get('health').then(() => hub.economy.load()).then(() => new Promise((resolve) => server.listen(Number(env.PORT ?? 3000), env.HOST || '0.0.0.0', () => resolve({ server, hub, store, close, port: server.address().port }))));
 }
 
 module.exports = { start };

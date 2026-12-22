@@ -3,7 +3,7 @@
 const Opener = (() => {
   let v = null; // what is on screen for the current opening
 
-  const reset = () => { v = null; };
+  const reset = () => { if (v) { clearTimeout(v.timer); clearInterval(v.beat); } v = null; FX.stop(); };
   const PER = 5;
 
   function start(r, me) {
@@ -12,13 +12,13 @@ const Opener = (() => {
       id: r.id, set: r.set, n: r.n,
       // Which card is in your hand, or which pack is still sealed.
       at: idx ? idx - 1 : -1, sealed: idx ? null : 0,
-      summary: false, key: '', owned: { ...me.cards }, root: null, parts: null, ripping: false,
+      summary: false, key: '', owned: { ...me.cards }, hold: null, shown: idx - 1, root: null, parts: null, ripping: false,
     };
   }
 
   // True the first time you meet a card you did not own before this opening.
   const fresh = (cards, i) => !v.owned[cards[i]] && cards.indexOf(cards[i]) === i;
-  const money = (keys) => keys.reduce((n, k) => n + Catalog.card(k).value, 0);
+  const money = (keys) => keys.reduce((n, k) => n + Catalog.price(k), 0);
 
   function show(el, r, ctx) {
     if (!v || v.id !== r.id) start(r, ctx.me);
@@ -47,24 +47,34 @@ const Opener = (() => {
   function draw() {
     const r = v.r, cards = r.rows[v.ctx.me.id] || [], p = v.parts, { h, btn } = UI;
     const screen = v.summary && r.done ? 'summary' : v.sealed !== null ? 'sealed' : 'card';
-    const key = screen === 'card' ? `card:${v.at}:${cards.length > v.at}` : screen === 'sealed' ? `sealed:${v.sealed}` : 'summary';
+    // A big hit is dealt face down first. The heart beats, then it turns over.
+    if (screen === 'card' && cards.length > v.at && v.shown < v.at) {
+      v.shown = v.at;
+      const rank = Catalog.card(cards[v.at]).rank;
+      if (rank >= 3) suspend(rank);
+    }
+    const waiting = v.hold !== null;
+    const key = screen === 'card' ? `card:${v.at}:${cards.length > v.at}:${waiting}` : screen === 'sealed' ? `sealed:${v.sealed}` : 'summary';
     if (key === v.key) return;
     v.key = key;
     v.root.dataset.screen = screen;
     const set = Catalog.SETS[r.set];
-    p.title.textContent = screen === 'summary' ? 'Your pull' : set.name;
+    p.title.textContent = I18N.t(screen === 'summary' ? 'Your pull' : set.name);
     const packs = r.n / PER;
     const later = () => btn('Later', () => v.ctx.later(), { class: 'ghost small' });
 
+    if (screen !== 'sealed') FX.stop();
     if (screen === 'summary') {
       const got = r.rows[v.ctx.me.id];
       const news = got.filter((k, i) => fresh(got, i)).length;
-      const best = got.reduce((a, k) => (Catalog.card(k).value > Catalog.card(a).value ? k : a), got[0]);
-      p.count.textContent = `${got.length} cards · ${news} new`;
+      const best = got.reduce((a, k) => (Catalog.price(k) > Catalog.price(a) ? k : a), got[0]);
+      p.count.textContent = I18N.t(`${got.length} cards · ${news} new`);
       p.total.textContent = `$${money(got)}`;
       p.rays.className = 'op-rays';
       p.value.replaceChildren();
       p.stage.replaceChildren(h('div', { class: 'op-grid' }, got.map((k, i) => CardArt.el(k, { cls: k === best ? 'op-best' : '', tag: fresh(got, i) ? 'NEW' : '' }))));
+      const top = Math.max(...got.map((k) => Catalog.card(k).rank));
+      if (top >= 4 && !v.party) { v.party = true; FX.confetti(top >= 5 ? 140 : 70, top === 4 ? FX.GOLD : undefined); Sound.win(); }
       const left = v.ctx.stock(r.set);
       p.buttons.replaceChildren(btn('Done', () => { v.ctx.done(); reset(); }, { class: 'primary' }),
         left > 0 ? btn(`🎁 Open another (${left})`, () => v.ctx.another(r.set), { class: 'good', id: 'another' }) : '');
@@ -72,26 +82,32 @@ const Opener = (() => {
     }
 
     if (screen === 'sealed') {
-      p.count.textContent = packs > 1 ? `Pack ${v.sealed + 1} of ${packs}` : 'Booster · 5 cards';
+      p.count.textContent = I18N.t(packs > 1 ? `Pack ${v.sealed + 1} of ${packs}` : 'Booster · 5 cards');
       p.total.textContent = v.sealed ? `$${money(cards)}` : '';
       p.rays.className = 'op-rays';
-      p.value.replaceChildren(h('span', { class: 'dim' }, 'Swipe across the top, or tap'));
-      p.stage.replaceChildren(pack(r.set));
+      const luck = ((r.luck || {})[v.ctx.me.id] || [])[v.sealed] || 0;
+      const node = pack(r.set);
+      node.classList.add('luck' + luck);
+      p.value.replaceChildren(h('span', { class: luck ? 'op-omen l' + luck : 'dim' }, ['Swipe across the top, or tap', 'It crackles a little…', 'Golden dust is falling out!', 'The foil is charged with lightning!', 'It shimmers in every colour!!', 'A DIVINE GLOW!!!'][luck]));
+      p.stage.replaceChildren(node);
+      FX.glow(node, luck);
+      if (luck >= 3) Sound.zap(); else if (luck) Sound.quest();
       p.buttons.replaceChildren(btn('Rip it open', rip, { class: 'primary' }), later());
       return;
     }
 
     const at = v.at, shown = cards.length > at;
-    const c = shown ? Catalog.card(cards[at]) : null;
-    p.count.textContent = `${packs > 1 ? `Pack ${Math.floor(at / PER) + 1}/${packs} · ` : ''}Card ${(at % PER) + 1} of ${PER}`;
-    p.total.textContent = `$${money(cards.slice(0, at + 1))}`;
+    const c = shown && !waiting ? Catalog.card(cards[at]) : null;
+    p.count.textContent = I18N.t(`${packs > 1 ? `Pack ${Math.floor(at / PER) + 1}/${packs} · ` : ''}Card ${(at % PER) + 1} of ${PER}`);
+    p.total.textContent = `$${money(cards.slice(0, at + (waiting ? 0 : 1)))}`;
     // The card leaving your hand flies off to the side.
     const old = p.stage.querySelector('.op-card');
     const under = PER - 1 - (at % PER);
     const backs = Array.from({ length: under }, (_, i) => h('div', { class: 'back op-under', style: `--d:${under - i}` }, '🎴'));
-    let card = h('div', { class: 'back op-wait' }, '🎴');
+    let card = h('div', { class: 'back op-wait' + (waiting ? ` op-hold g${v.hold}` : '') }, waiting ? '✨' : '🎴');
+    if (waiting) card.addEventListener('click', turn);
     if (c) {
-      card = h('div', { class: 'op-card' + (c.rank >= 2 ? ' g' + c.rank : ''), 'data-at': at }, CardArt.el(cards[at]), fresh(cards, at) ? h('span', { class: 'op-new' }, 'NEW!') : '');
+      card = h('div', { class: 'op-card' + (c.rank >= 2 ? ' g' + c.rank : '') + (c.rank >= 3 && v.heard !== at ? ' op-turn' : ''), 'data-at': at }, CardArt.el(cards[at]), fresh(cards, at) ? h('span', { class: 'op-new' }, 'NEW!') : '');
       card.addEventListener('click', () => { if (!v.swiped) advance(); v.swiped = false; });
       tilt(card);
     }
@@ -102,21 +118,40 @@ const Opener = (() => {
       p.stage.append(old);
       setTimeout(() => old.remove(), 380);
     }
-    p.value.replaceChildren(...(c ? [h('b', { class: 'r' + c.rank }, `$${c.value}`), h('span', {}, `${c.rarityName}${c.foil ? ' · FOIL' : ''}`)] : []));
+    p.value.replaceChildren(...(c ? [h('b', { class: 'r' + c.rank }, `$${Catalog.price(cards[at])}`), h('span', {}, `${c.rarityName}${c.foil ? ' · FOIL' : ''}`)] : []));
     p.rays.className = 'op-rays' + (c && c.rank >= 3 ? ' on g' + c.rank : '');
     if (c && v.heard !== at) {
       v.heard = at;
       Sound.reveal(c.rank);
-      if (c.rank >= 3) { p.flash.className = 'op-flash'; void p.flash.offsetWidth; p.flash.className = 'op-flash go g' + c.rank; }
+      FX.hit(card, c);
+      if (c.rank >= 3) { Sound.boom(); v.root.classList.remove('op-shake'); void v.root.offsetWidth; if (c.rank >= 4) v.root.classList.add('op-shake'); p.flash.className = 'op-flash'; void p.flash.offsetWidth; p.flash.className = 'op-flash go g' + c.rank; }
     }
     const last = at + 1 >= r.n;
     p.buttons.replaceChildren(
-      btn(last ? 'See what you got ➜' : (at + 1) % PER === 0 ? 'Next pack ➜' : 'Next card ➜', advance, { class: 'primary', id: 'flip' }),
+      btn(waiting ? 'Turn it over!' : last ? 'See what you got ➜' : (at + 1) % PER === 0 ? 'Next pack ➜' : 'Next card ➜', advance, { class: 'primary', id: 'flip' }),
       r.done ? '' : btn('Reveal all', all, { id: 'flipall' }),
       r.done ? '' : later());
   }
 
+  // Tension before a hit; a tap shortens it.
+  function suspend(rank) {
+    const mine = v;
+    v.hold = rank;
+    Sound.heart();
+    v.beat = setInterval(() => { Sound.heart(); }, 520);
+    if (rank >= 4) Sound.riser(1.2);
+    setTimeout(() => { const el = mine === v && v.parts.stage.querySelector('.op-hold'); if (el) FX.charge(el, rank); }, 40);
+    v.timer = setTimeout(() => { if (v === mine) turn(); }, 700 + (rank - 2) * 330);
+  }
+  function turn() {
+    if (!v || v.hold === null) return;
+    clearTimeout(v.timer); clearInterval(v.beat);
+    v.hold = null;
+    draw();
+  }
+
   function advance(dir = 1) {
+    if (v.hold !== null) return turn();
     const r = v.r, cards = r.rows[v.ctx.me.id] || [], next = v.at + 1;
     // The card you hold has to be there before you can put it aside.
     if (v.sealed !== null || cards.length <= v.at) return;
@@ -128,15 +163,18 @@ const Opener = (() => {
     draw();
   }
 
-  function all() { v.summary = true; v.sealed = null; v.ctx.flip(true); }
+  function all() { clearTimeout(v.timer); clearInterval(v.beat); v.hold = null; v.summary = true; v.sealed = null; v.ctx.flip(true); }
 
   function rip() {
     if (v.ripping || v.sealed === null) return;
     v.ripping = true;
     const which = v.sealed, mine = v;
     const node = v.parts.stage.querySelector('.foilpack');
-    if (node) node.classList.add('ripping');
+    if (node) { node.classList.add('ripping'); FX.tear(node, Catalog.PRODUCTS['pack_' + v.set].color); }
+    FX.stop();
     Sound.tear();
+    const god = (((v.r.luck || {})[v.ctx.me.id] || [])[which]) === 5;
+    if (god) { UI.toast('⚜️ GOD PACK! Every card is a hit!', 'now'); FX.confetti(180); Sound.win(); }
     setTimeout(() => {
       mine.ripping = false;
       if (v !== mine) return;
@@ -144,7 +182,7 @@ const Opener = (() => {
       mine.at = which * PER;
       if ((mine.r.rows[mine.ctx.me.id] || []).length <= mine.at) mine.ctx.flip(false);
       draw();
-    }, 520);
+    }, 640);
   }
 
   // The sealed pack. Drag along the top to tear the strip off.
@@ -154,7 +192,7 @@ const Opener = (() => {
     const line = h('i', { class: 'op-line' });
     const top = h('span', { class: 'op-top', style: `background-image:${art}` });
     const node = h('button', { type: 'button', class: 'foilpack', id: 'tear', 'aria-label': 'Tear the pack open' },
-      h('span', { class: 'op-body', style: `background-image:${art}` }), top, line, h('span', { class: 'op-shine' }));
+      h('span', { class: 'op-slip' }, h('i', { class: 'back' }), h('i', { class: 'back' }), h('i', { class: 'back' })), h('span', { class: 'op-body', style: `background-image:${art}` }), top, line, h('span', { class: 'op-shine' }));
     let from = null;
     const amount = (e) => Math.min(1, Math.abs(e.clientX - from.x) / (node.offsetWidth * 0.75));
     node.addEventListener('pointerdown', (e) => { from = { x: e.clientX, y: e.clientY }; v.swiped = false; node.setPointerCapture(e.pointerId); });
@@ -205,5 +243,5 @@ const Opener = (() => {
     if (v.sealed !== null) rip(); else if (!v.summary) advance();
   });
 
-  return { show, reset };
+  return { show, reset, get waiting() { return !!v && !v.summary && !!v.root && v.root.isConnected && !document.getElementById('overlay').hidden; } };
 })();

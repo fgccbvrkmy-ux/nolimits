@@ -8,7 +8,7 @@ const POOL = {
   packs: { text: 'Open 8 packs between you', goal: 8, money: 60 },
   restock: { text: 'Restock 30 items', goal: 30, money: 50 },
   revenue: { text: 'Take $300 in sales', goal: 300, money: 90 },
-  teamring: { text: 'Team effort: each owner rings up 3 customers', goal: 6, money: 100 },
+  teamring: { text: 'Team effort: two owners ring up 3 customers each', goal: 6, money: 100 },
   trade: { text: 'Trade cards with each other', goal: 1, money: 60 },
   party: { text: 'Open packs together', goal: 1, money: 50 },
   battle: { text: 'Play a card tournament', goal: 1, money: 70 },
@@ -46,7 +46,7 @@ function bump(room, type, amount = 1, playerId = null) {
   if (type === 'teamring') {
     if (!playerId) return;
     ch.by[playerId] = Math.min(3, (ch.by[playerId] || 0) + amount);
-    ch.progress = Object.values(ch.by).reduce((a, b) => a + b, 0);
+    ch.progress = Math.min(ch.goal, Object.values(ch.by).reduce((a, b) => a + b, 0));
   } else ch.progress = Math.min(ch.goal, ch.progress + amount);
   room.touch('challenges');
   if (ch.progress < ch.goal) return;

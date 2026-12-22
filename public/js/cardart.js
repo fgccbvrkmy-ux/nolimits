@@ -28,10 +28,24 @@ const CardArt = (() => {
       else { g.strokeStyle = c; g.lineWidth = 2; g.beginPath(); g.arc(x, y, s, 0, 7); g.stroke(); }
     }
     if (card.rank >= 4) for (let i = 0; i < 16; i++) { const a = i / 16 * 6.283; shape([[100, 95], [100 + Math.cos(a) * 160, 95 + Math.sin(a) * 160], [100 + Math.cos(a + 0.16) * 160, 95 + Math.sin(a + 0.16) * 160]], 'rgba(255,225,110,.22)'); }
+    // Full arts get a painted night sky, secrets a rainbow swirl.
+    if (card.rank === 5) {
+      const bg = g.createRadialGradient(100, 70, 10, 100, 95, 150);
+      bg.addColorStop(0, shade(el.color, 0.75)); bg.addColorStop(0.35, shade(el.color, 0.1)); bg.addColorStop(1, '#120b2e');
+      g.fillStyle = bg; g.fillRect(0, 0, 200, 180);
+      for (let k = 0; k < 4; k++) { g.strokeStyle = `rgba(255,255,255,${0.12 + k * 0.05})`; g.lineWidth = 10 - k * 2; g.beginPath(); g.moveTo(-10, 40 + k * 26); g.bezierCurveTo(60, -10 + k * 30 + r() * 30, 130, 120 - k * 18, 215, 30 + k * 30); g.stroke(); }
+      for (let i = 0; i < 40; i++) dot(r() * 200, r() * 170, 0.6 + r() * 1.6, 0.6 + r() * 1.6, 'rgba(255,255,255,.85)');
+    } else if (card.rank === 6) {
+      const turn = Math.floor(r() * 360);
+      for (let i = 0; i < 30; i++) { const a = i / 30 * 6.2832; shape([[100, 90], [100 + Math.cos(a) * 190, 90 + Math.sin(a) * 190], [100 + Math.cos(a + 0.23) * 190, 90 + Math.sin(a + 0.23) * 190]], `hsl(${turn + i * 12},85%,${i % 2 ? 62 : 50}%)`); }
+      const mid = g.createRadialGradient(100, 92, 5, 100, 92, 95); mid.addColorStop(0, 'rgba(255,255,255,.95)'); mid.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = mid; g.fillRect(0, 0, 200, 180);
+      for (let i = 0; i < 26; i++) { const x = r() * 200, y = r() * 170, z = 2 + r() * 5; shape([[x, y - z], [x + z * 0.25, y - z * 0.25], [x + z, y], [x + z * 0.25, y + z * 0.25], [x, y + z], [x - z * 0.25, y + z * 0.25], [x - z, y], [x - z * 0.25, y - z * 0.25]], 'rgba(255,255,255,.9)'); }
+    }
     dot(100, 164, 62, 11, 'rgba(0,0,0,.28)');
 
     const main = shade(el.color, (r() - 0.45) * 0.5), deep = shade(el.color, -0.35), soft = shade(el.color, 0.6);
-    const scale = [0.82, 0.9, 1, 1.05, 1.12][card.rank];
+    const scale = [0.82, 0.9, 1, 1.05, 1.12, 1.2, 1.24][card.rank];
     g.save();
     g.translate(100, 162); g.scale(scale, scale); g.translate(-100, -162);
     const form = Math.floor(r() * 4), bw = [42, 34, 52, 44][form], bh = [40, 50, 34, 42][form], by = 162 - bh - 4;
@@ -70,7 +84,7 @@ const CardArt = (() => {
     }
     g.strokeStyle = '#1b1530'; g.lineWidth = 2.5; g.beginPath(); g.arc(100, hy + 10, 7, 0.25, 2.9); g.stroke();
     if (r() < 0.35) shape([[103, hy + 16], [107, hy + 16], [105, hy + 22]], '#fff');
-    if (card.rank === 4) shape([[78, hy - headR - 4], [80, hy - headR - 28], [90, hy - headR - 14], [100, hy - headR - 34], [110, hy - headR - 14], [120, hy - headR - 28], [122, hy - headR - 4]], '#ffd54a');
+    if (card.rank === 4 || card.rank === 6) shape([[78, hy - headR - 4], [80, hy - headR - 28], [90, hy - headR - 14], [100, hy - headR - 34], [110, hy - headR - 14], [120, hy - headR - 28], [122, hy - headR - 4]], '#ffd54a');
     g.restore();
     return cv;
   }
@@ -84,12 +98,13 @@ const CardArt = (() => {
   // The whole card face painted onto a canvas (for cards lying in the 3D shop).
   function face(g, card, w, h) {
     const el = Catalog.ELEMENTS[card.element];
-    g.fillStyle = card.rank >= 4 ? '#ffd54a' : card.rank >= 3 ? '#e59bff' : card.rank >= 2 ? '#7fd4ff' : '#d9d9e6';
+    g.fillStyle = card.rank >= 6 ? '#ff7ac8' : card.rank >= 5 ? '#7ff0ff' : card.rank >= 4 ? '#ffd54a' : card.rank >= 3 ? '#e59bff' : card.rank >= 2 ? '#7fd4ff' : '#d9d9e6';
     g.fillRect(0, 0, w, h);
     const bg = g.createLinearGradient(0, 0, w, h);
     bg.addColorStop(0, el.color); bg.addColorStop(1, el.dark);
     g.fillStyle = bg; g.fillRect(w * 0.05, h * 0.035, w * 0.9, h * 0.93);
-    g.drawImage(draw(card), w * 0.09, h * 0.16, w * 0.82, h * 0.6);
+    if (card.rank >= 5) { g.drawImage(draw(card), 20, 0, 160, 180, w * 0.05, h * 0.035, w * 0.9, h * 0.93); g.fillStyle = 'rgba(0,0,0,.42)'; g.fillRect(w * 0.05, h * 0.035, w * 0.9, h * 0.12); g.fillRect(w * 0.05, h * 0.8, w * 0.9, h * 0.165); }
+    else g.drawImage(draw(card), w * 0.09, h * 0.16, w * 0.82, h * 0.6);
     g.fillStyle = '#fff'; g.textBaseline = 'middle';
     g.font = `800 ${Math.round(w * 0.12)}px system-ui, sans-serif`; g.textAlign = 'left';
     g.fillText(card.name, w * 0.09, h * 0.095, w * 0.6);
@@ -97,6 +112,35 @@ const CardArt = (() => {
     g.font = `900 ${Math.round(w * 0.15)}px system-ui, sans-serif`;
     g.textAlign = 'left'; g.fillText(card.rarity.toUpperCase() + (card.foil ? '★' : ''), w * 0.09, h * 0.87);
   }
+
+  // A graded card in its plastic case, painted for the 3D shop.
+  function slabFace(g, card, grade, w, h) {
+    g.fillStyle = '#e9edf5'; g.fillRect(0, 0, w, h);
+    g.fillStyle = grade >= 10 ? '#1d1a10' : '#b3202c'; g.fillRect(w * 0.06, h * 0.035, w * 0.88, h * 0.17);
+    g.fillStyle = '#fff'; g.fillRect(w * 0.075, h * 0.045, w * 0.62, h * 0.15);
+    g.fillStyle = '#16161e'; g.textBaseline = 'middle'; g.textAlign = 'left';
+    g.font = `900 ${Math.round(w * 0.085)}px system-ui, sans-serif`; g.fillText(card.name, w * 0.1, h * 0.09, w * 0.56);
+    g.font = `700 ${Math.round(w * 0.06)}px system-ui, sans-serif`; g.fillText(Catalog.GRADES[grade].name, w * 0.1, h * 0.155, w * 0.56);
+    g.fillStyle = grade >= 10 ? '#ffd54a' : '#fff'; g.textAlign = 'center'; g.font = `900 ${Math.round(w * 0.2)}px system-ui, sans-serif`; g.fillText(grade, w * 0.82, h * 0.125);
+    g.save(); g.translate(w * 0.13, h * 0.235); face(g, card, w * 0.74, h * 0.735); g.restore();
+    g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = w * 0.02; g.strokeRect(w * 0.1, h * 0.222, w * 0.8, h * 0.76);
+  }
+
+  // A graded card as a DOM element.
+  function slab(s, opts = {}) {
+    const c = Catalog.card(s.card), node = document.createElement('div'), mk = (cls, text) => { const d = document.createElement('div'); d.className = cls; if (text !== undefined) d.textContent = text; return d; };
+    node.className = `slab g${s.grade} ${opts.cls || ''}`;
+    node.dataset.slab = s.id || '';
+    node.title = `${c.name} · ${s.grade}`;
+    const label = mk('sl-label'), text = mk('sl-text'), inner = el(s.card, { price: Catalog.slabPrice(s.card, s.grade) });
+    text.append(mk('', c.name), mk('', Catalog.GRADES[s.grade].name), mk('', '№ ' + (s.cert || '')));
+    label.append(text, mk('sl-grade', s.grade));
+    node.append(label, inner);
+    if (opts.onClick) node.addEventListener('click', opts.onClick);
+    return node;
+  }
+  // Either kind.
+  const item = (i, opts) => (i.grade ? slab(i, opts) : el(i.card, opts));
 
   // A card as a DOM element. opts: count, tag, cls, onClick
   function el(key, opts = {}) {
@@ -111,12 +155,12 @@ const CardArt = (() => {
     const img = new Image();
     img.src = url(c);
     img.alt = c.name;
-    node.append(part('hd', c.name, c.power), img, part('ft', `${e.icon} ${c.rarity.toUpperCase()}${c.foil ? '★' : ''}`, `$${c.value}`));
+    node.append(part('hd', c.name, c.power), img, part('ft', `${e.icon} ${c.rarity.toUpperCase()}${c.foil ? '★' : ''}`, `$${opts.price || Catalog.price(key)}`));
     if (opts.count > 1) { const n = document.createElement('div'); n.className = 'count'; n.textContent = '×' + opts.count; node.append(n); }
     if (opts.tag) { const n = document.createElement('div'); n.className = 'tag'; n.textContent = opts.tag; node.append(n); }
     if (opts.onClick) node.addEventListener('click', opts.onClick);
     return node;
   }
 
-  return { el, url, face, art: draw };
+  return { el, slab, item, url, face, slabFace, art: draw };
 })();

@@ -117,6 +117,7 @@ const Render = (() => {
     // Packaging, with one of the set's own creatures on the front.
     pack: (id) => GL.texture('pack:' + id, 256, 384, (g) => paintPack(g, id)),
     card: (key) => GL.texture('card:' + key, 180, 252, (g) => CardArt.face(g, Catalog.card(key), 180, 252)),
+    slab: (key, grade) => GL.texture(`slab:${key}:${grade}`, 180, 300, (g) => CardArt.slabFace(g, Catalog.card(key), grade, 180, 300)),
   };
   function paintPack(g, id) {
       const p = Catalog.PRODUCTS[id], set = id.startsWith('pack_') ? id.slice(5) : null;
@@ -157,8 +158,34 @@ const Render = (() => {
     }
     return art.get(id);
   }
+  const signTex = (...a) => T.rawSign(...a);
+  // Other floors than the oak planks. Each repeats seamlessly.
+  const FLOORS = {
+    walnut: (g) => {
+      const r = seeded(31);
+      for (let row = 0; row < 12; row++) for (let i = -1; i < 3; i++) {
+        const y = row * 512 / 12, x = i * 256 + (row % 2) * 128;
+        g.fillStyle = ['#6b4630', '#5e3c28', '#744d35', '#66422c'][(row * 7 + ((i + 3) % 2) * 3) % 4]; g.fillRect(x, y, 256, 43);
+        const s = seeded(row * 31 + ((i + 2) % 2) * 7 + 5);
+        for (let k = 0; k < 9; k++) { g.fillStyle = `rgba(20,8,2,${0.05 + s() * 0.12})`; g.fillRect(x, y + s() * 42, 256, 0.6 + s() * 1.6); }
+        g.fillStyle = 'rgba(15,6,2,.6)'; g.fillRect(x, y, 2, 43); g.fillRect(x, y, 256, 1.6);
+      }
+      noise(g, 512, 512, 900, 0.03, 4); r();
+    },
+    tiles: (g) => { for (let x = 0; x < 4; x++) for (let y = 0; y < 4; y++) { g.fillStyle = (x + y) % 2 ? '#3a3d4a' : '#e4e3de'; g.fillRect(x * 128, y * 128, 128, 128); g.fillStyle = 'rgba(255,255,255,.08)'; g.fillRect(x * 128 + 6, y * 128 + 6, 116, 40); } noise(g, 512, 512, 2600, 0.04, 8); g.fillStyle = '#9a978f'; for (let i = 0; i < 512; i += 128) { g.fillRect(i, 0, 3, 512); g.fillRect(0, i, 512, 3); } },
+    carpet: (g) => { g.fillStyle = '#34507e'; g.fillRect(0, 0, 512, 512); noise(g, 512, 512, 26000, 0.075, 12); g.fillStyle = 'rgba(255,214,120,.5)'; for (let x = 0; x < 4; x++) for (let y = 0; y < 4; y++) { const cx = x * 128 + 64, cy = y * 128 + 64; g.beginPath(); g.moveTo(cx, cy - 13); g.lineTo(cx + 9, cy); g.lineTo(cx, cy + 13); g.lineTo(cx - 9, cy); g.fill(); } },
+    marble: (g) => {
+      const r = seeded(19);
+      g.fillStyle = '#eeece8'; g.fillRect(0, 0, 512, 512);
+      for (let i = 0; i < 46; i++) { const x = r() * 512, y = r() * 512; for (const ox of [-512, 0, 512]) for (const oy of [-512, 0, 512]) { const q = seeded(i * 77 + 3); g.strokeStyle = `rgba(110,112,126,${0.05 + q() * 0.16})`; g.lineWidth = 0.6 + q() * 2.4; g.beginPath(); g.moveTo(x + ox, y + oy); g.bezierCurveTo(x + ox + q() * 120 - 30, y + oy + q() * 60, x + ox + q() * 160, y + oy + 40 + q() * 90, x + ox + 90 + q() * 120, y + oy + 90 + q() * 90); g.stroke(); } }
+      g.fillStyle = 'rgba(120,118,112,.55)'; for (const i of [0, 256]) { g.fillRect(i, 0, 2, 512); g.fillRect(0, i, 512, 2); }
+    },
+  };
+  const floorTex = (id) => (FLOORS[id] ? GL.texture('floor:' + id, 512, 512, FLOORS[id], true) : T.floor());
+
   Object.assign(T, {
-    sign: (text, bg, fg, w = 512, h = 128, sub = '') => GL.texture(`sign:${text}:${sub}:${bg}:${w}:${h}`, w, h, (g) => {
+    sign: (text, bg, fg, w = 512, h = 128, sub = '') => signTex(I18N.t(text), bg, fg, w, h, sub && I18N.t(sub)),
+    rawSign: (text, bg, fg, w, h, sub) => GL.texture(`sign:${text}:${sub}:${bg}:${w}:${h}`, w, h, (g) => {
       g.fillStyle = bg; g.fillRect(0, 0, w, h);
       g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.font = font(h * (sub ? 0.44 : 0.58)); g.fillText(text, w / 2, h * (sub ? 0.38 : 0.54), w * 0.92);
@@ -168,8 +195,8 @@ const Render = (() => {
       g.fillStyle = empty ? '#ffd7db' : '#fffaf0'; g.fillRect(0, 0, 256, 128);
       g.fillStyle = empty ? '#c0392b' : '#e8b53a'; g.fillRect(0, 0, 256, 14);
       g.fillStyle = '#1d1b2c'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.font = font(56); g.fillText(price, 128, 58, 240);
-      g.font = font(24, 800); g.fillText(name, 128, 104, 240);
+      g.font = font(56); g.fillText(I18N.t(price), 128, 58, 240);
+      g.font = font(24, 800); g.fillText(I18N.t(name), 128, 104, 240);
     }),
     screen: (stars) => GL.texture('screen' + stars, 256, 160, (g) => {
       g.fillStyle = '#0d2b33'; g.fillRect(0, 0, 256, 160);
@@ -276,14 +303,15 @@ const Render = (() => {
 
   function shell(m, g, s) {
     const W = roomW, H = roomH, lit = s.upgrades.lighting, { door, windows } = City.openings(H);
-    flat(m, 0, 0, W, H, 0, '#ffffff', { tex: T.floor(), gloss: 0.5, uvs: [[0, 0], [W / 2.4, 0], [W / 2.4, H / 2.4], [0, H / 2.4]] });
+    flat(m, 0, 0, W, H, 0, '#ffffff', { tex: floorTex(s.style.floor), gloss: { carpet: 0.05, marble: 1.1, tiles: 0.9 }[s.style.floor] || 0.5, uvs: [[0, 0], [W / 2.4, 0], [W / 2.4, H / 2.4], [0, H / 2.4]] });
     flat(m, -THICK, door[0], 0, door[1], 0.001, '#b9b6ae', { tex: T.plaster(), gloss: 0.4 });
     flat(m, 0, 0, W, H, CEIL, '#ffffff', { tex: T.ceiling(), n: [0, -1, 0], glow: 0.12, uvs: [[0, 0], [W / 1.2, 0], [W / 1.2, H / 1.2], [0, H / 1.2]] });
     for (const [x, z] of lampSpots) {
       m.rbox(x - 0.66, CEIL - 0.06, z - 0.2, x + 0.66, CEIL, z + 0.2, 0.02, '#8d9096');
       flat(m, x - 0.6, z - 0.15, x + 0.6, z + 0.15, CEIL - 0.065, lit ? '#fffdf2' : '#f4f1e6', { n: [0, -1, 0], glow: 1 });
     }
-    const walls = { back: '#3d6a80', front: '#e6dcc8', left: '#e6dcc8', right: '#e6dcc8' };
+    const paint = Catalog.STYLES.wall[s.style.wall] || Catalog.STYLES.wall.cream;
+    const walls = { back: paint.accent, front: paint.color, left: paint.color, right: paint.color };
     for (const side of ['back', 'front', 'left', 'right']) {
       const len = side === 'back' || side === 'front' ? W : H, rep = (u, v) => [[0, 0], [u, 0], [u, v], [0, v]];
       // On the street wall u runs the other way: u = H - z.
@@ -440,9 +468,9 @@ const Render = (() => {
     m.rbox(x, 0.79, z + 0.05, x + 2, 0.84, z + 0.89, 0.012, '#d8a876', { gloss: 0.6 });
     flat(m, x + 0.05, z + 0.1, x + 1.95, z + 0.84, 0.842, '#38214a', { tex: T.plaster() });
     const slots = Catalog.DISPLAY_SLOTS[s.upgrades.display], cols = slots / 2, w = Math.min(0.24, 1.82 / cols - 0.04);
-    s.display.slice(0, slots).forEach((d, i) => {
+    s.display.filter((d) => !d.at).slice(0, slots).forEach((d, i) => {
       const u = x + 0.1 + (i % cols) * (1.82 / cols), row = Math.floor(i / cols), v = z + 0.16 + row * 0.34, y0 = 0.856, y1 = row ? 0.93 : 1.01;
-      m.quad([[u, y1, v], [u + w, y1, v], [u + w, y0, v + 0.27], [u, y0, v + 0.27]], '#ffffff', { tex: T.card(d.card), glow: 0.3 });
+      m.quad([[u, y1, v], [u + w, y1, v], [u + w, y0, v + 0.27], [u, y0, v + 0.27]], '#ffffff', { tex: d.grade ? T.slab(d.card, d.grade) : T.card(d.card), glow: 0.3 });
       m.quad([[u + 0.02, 0.875, v + 0.275], [u + w - 0.02, 0.875, v + 0.275], [u + w - 0.02, 0.845, v + 0.31], [u + 0.02, 0.845, v + 0.31]], '#ffffff', { tex: T.sign('$' + d.price, '#fffaf0', '#1d1b2c', 128, 64), glow: 0.3 });
     });
     m.rbox(x + 0.03, 1.19, z + 0.08, x + 1.97, 1.215, z + 0.13, 0.008, '#c8ccd4', { gloss: 1 });
@@ -539,8 +567,35 @@ const Render = (() => {
     });
   }
 
+  // A free-standing glass cabinet with real cards in it, to be looked at from both sides.
+  function vitrine(m, g, f, cards) {
+    const x = f.x + 0.5, z = f.y + 0.5, wood = { gloss: 0.5 }, steel = { gloss: 1.1, caps: false };
+    shade(g, x - 0.44, z - 0.3, x + 0.44, z + 0.3, 0.2);
+    m.rbox(x - 0.42, 0, z - 0.27, x + 0.42, 0.08, z + 0.27, 0.01, '#1c1d25');
+    m.rbox(x - 0.44, 0.07, z - 0.29, x + 0.44, 0.52, z + 0.29, 0.02, '#4a3326', wood);
+    for (const k of [-1, 1]) { m.rbox(x - 0.36, 0.14, z + k * 0.29 - 0.006, x + 0.36, 0.45, z + k * 0.29 + 0.006, 0.006, '#5d4231', wood); m.ball([x, 0.3, z + k * 0.305], 0.016, 0.016, 0.012, '#d9b25a', { gloss: 1.4 }); }
+    m.rbox(x - 0.44, 1.76, z - 0.29, x + 0.44, 1.84, z + 0.29, 0.015, '#24262f', { gloss: 0.7 });
+    flat(m, x - 0.38, z - 0.04, x + 0.38, z + 0.04, 1.757, '#fff6dc', { n: [0, -1, 0], glow: 1 });
+    for (const [a, b] of [[-0.425, -0.275], [0.425, -0.275], [-0.425, 0.275], [0.425, 0.275]]) m.rod([x + a, 0.52, z + b], [x + a, 1.77, z + b], 0.012, 0.012, '#c8ccd4', steel);
+    flat(m, x - 0.42, z - 0.27, x + 0.42, z + 0.27, 0.524, '#3b1f52', { tex: T.plaster() });
+    m.rbox(x - 0.42, 1.12, z - 0.26, x + 0.42, 1.135, z + 0.26, 0.003, '#dfeaf2', { gloss: 1.2, glow: 0.12 });
+    // Four on each level: two to the front, two to the back, leaning on a little stand.
+    cards.slice(0, 8).forEach((d, i) => {
+      const level = i < 4 ? 1.14 : 0.53, side = i % 4 < 2 ? 1 : -1, cx = x + (i % 2 ? 0.2 : -0.2) * side, w = d.grade ? 0.29 : 0.32, h = d.grade ? 0.485 : 0.45;
+      const z0 = z + side * 0.15, z1 = z + side * 0.07, y0 = level + 0.055;
+      m.quad([[cx - side * w / 2, y0 + h, z1], [cx + side * w / 2, y0 + h, z1], [cx + side * w / 2, y0, z0], [cx - side * w / 2, y0, z0]], '#ffffff', { tex: d.grade ? T.slab(d.card, d.grade) : T.card(d.card), glow: 0.38, gloss: 0.5 });
+      m.quad([[cx - side * 0.1, y0 - 0.002, z0 + side * 0.03], [cx + side * 0.1, y0 - 0.002, z0 + side * 0.03], [cx + side * 0.1, level + 0.004, z0 + side * 0.055], [cx - side * 0.1, level + 0.004, z0 + side * 0.055]], '#ffffff', { tex: T.sign('$' + d.price, '#fffaf0', '#1d1b2c', 128, 64), glow: 0.4 });
+    });
+    for (const k of [-1, 1]) {
+      g.quad([[x - 0.42, 1.76, z + k * 0.28], [x + 0.42, 1.76, z + k * 0.28], [x + 0.42, 0.53, z + k * 0.28], [x - 0.42, 0.53, z + k * 0.28]], '#cfe8ff1c', { unlit: true });
+      g.quad([[x + k * 0.43, 1.76, z - 0.27], [x + k * 0.43, 1.76, z + 0.27], [x + k * 0.43, 0.53, z + 0.27], [x + k * 0.43, 0.53, z - 0.27]], '#cfe8ff1c', { unlit: true });
+      g.quad([[x - 0.3, 1.74, z + k * 0.283], [x - 0.16, 1.74, z + k * 0.283], [x - 0.3, 0.55, z + k * 0.283], [x - 0.4, 0.55, z + k * 0.283]], '#ffffff1e', { unlit: true });
+    }
+  }
+
   function decor(m, g, f, H) {
     const x = f.x + 0.5, z = f.y + 0.5;
+    if (more[f.kind]) return more[f.kind](m, g, x, z, f, H);
     if (f.kind === 'plant') {
       shade(g, x - 0.22, z - 0.22, x + 0.22, z + 0.22);
       m.loft([[0, 0.14, 0.14], [0.05, 0.16, 0.16], [0.34, 0.215, 0.215], [0.38, 0.235, 0.235], [0.42, 0.22, 0.22], [0.4, 0.18, 0.18]], '#b9603c', { x, z, gloss: 0.3 });
@@ -613,6 +668,109 @@ const Render = (() => {
     }
   }
 
+  // Furniture added later, one small builder each.
+  const more = {
+    lamp(m, g, x, z) {
+      shade(g, x - 0.18, z - 0.18, x + 0.18, z + 0.18);
+      m.loft([[0, 0.17, 0.17], [0.025, 0.16, 0.16], [0.04, 0.03, 0.03]], '#2b2d36', { x, z, gloss: 0.9 });
+      m.rod([x, 0.03, z], [x, 1.45, z], 0.014, 0.014, '#c9a45a', { gloss: 1.3 });
+      m.loft([[1.36, 0.2, 0.2], [1.38, 0.205, 0.205], [1.68, 0.13, 0.13], [1.69, 0.01, 0.01]], '#ffe9bd', { x, z, glow: 0.85, seg: 22 });
+      m.ball([x, 1.42, z], 0.06, 0.07, 0.06, '#fffbe8', { glow: 1 });
+    },
+    sofa(m, g, x, z) {
+      const c = '#a8433f', o = { gloss: 0.25 };
+      shade(g, x - 0.4, z - 0.38, x + 0.4, z + 0.4);
+      for (const [a, b] of [[-0.32, -0.3], [0.32, -0.3], [-0.32, 0.3], [0.32, 0.3]]) m.rod([x + a, 0, z + b], [x + a * 0.96, 0.14, z + b * 0.96], 0.018, 0.026, '#4a2f1f', { gloss: 0.5 });
+      m.rbox(x - 0.4, 0.13, z - 0.36, x + 0.4, 0.34, z + 0.38, 0.05, darker(c, 0.85), o);
+      m.rbox(x - 0.29, 0.31, z - 0.2, x + 0.29, 0.47, z + 0.4, 0.065, c, o);
+      m.rbox(x - 0.36, 0.3, z - 0.4, x + 0.36, 0.95, z - 0.18, 0.09, c, o);
+      for (const k of [-1, 1]) { m.rbox(x + k * 0.35 - 0.075, 0.2, z - 0.34, x + k * 0.35 + 0.075, 0.6, z + 0.39, 0.06, darker(c, 0.93), o); for (let i = 0; i < 2; i++) m.ball([x + k * 0.13, 0.55 + i * 0.2, z - 0.175], 0.014, 0.014, 0.01, darker(c, 0.6)); }
+      m.obox([x - 0.12, 0.6, z - 0.08], [0.9, 0.2, 0], [-0.2, 0.9, -0.3], [0, 0.3, 0.95], 0.3, 0.28, 0.1, 0.045, '#e8c37a', o);
+    },
+    gumball(m, g, x, z) {
+      shade(g, x - 0.2, z - 0.2, x + 0.2, z + 0.2);
+      m.loft([[0, 0.19, 0.19], [0.03, 0.18, 0.18], [0.06, 0.05, 0.05], [0.62, 0.045, 0.045], [0.66, 0.15, 0.15], [0.9, 0.17, 0.17], [0.93, 0.12, 0.12]], '#c8262f', { x, z, gloss: 1 });
+      m.rbox(x - 0.05, 0.7, z + 0.13, x + 0.05, 0.82, z + 0.185, 0.01, '#d5d9e0', { gloss: 1.4 });
+      m.rod([x, 0.79, z + 0.19], [x + 0.045, 0.79, z + 0.19], 0.009, 0.009, '#8b8f99', { gloss: 1 });
+      const r = seeded(9), c = ['#ff5d73', '#ffd23f', '#4fd18b', '#5fc8ff', '#b197fc', '#ff9a3c'];
+      for (let i = 0; i < 70; i++) { const a = r() * TAU, y = r(), q = Math.sqrt(r()) * 0.17 * Math.sqrt(1 - (y * 1.5 - 0.85) ** 2 * 0.85); m.ball([x + Math.cos(a) * q, 0.98 + y * 0.26, z + Math.sin(a) * q], 0.026, 0.026, 0.026, c[i % 6], { seg: 7, ring: 5, gloss: 0.9 }); }
+      m.loft([[1.32, 0.12, 0.12], [1.36, 0.11, 0.11], [1.39, 0.03, 0.03], [1.42, 0.03, 0.03], [1.43, 0.002, 0.002]], '#c8262f', { x, z, gloss: 1 });
+      g.ball([x, 1.12, z], 0.215, 0.215, 0.215, '#dff2ff2c', { gloss: 1.6, seg: 18, ring: 12 });
+    },
+    tv(m, g, x, z, f, H) {
+      const side = f.y === 0 ? 'back' : 'left', a = f.y === 0 ? f.x : H - f.y - 1;
+      trim(m, side, a + 0.02, a + 0.98, 1.5, 2.1, 0.05, '#101118', { gloss: 1 });
+      const tex = GL.texture('tv', 512, 300, (c, w, h) => {
+        const b = c.createLinearGradient(0, 0, w, h); b.addColorStop(0, '#1b1f5e'); b.addColorStop(1, '#7a1f6e'); c.fillStyle = b; c.fillRect(0, 0, w, h);
+        c.fillStyle = 'rgba(255,255,255,.08)'; for (let i = 0; i < 12; i++) { c.beginPath(); c.moveTo(w / 2, h * 0.52); c.arc(w / 2, h * 0.52, 420, i * TAU / 12, i * TAU / 12 + 0.24); c.fill(); }
+        ['ember-24', 'neon-24', 'tide-29'].forEach((k, i) => { c.save(); c.translate(w / 2 + (i - 1) * 132, h * 0.52); c.rotate((i - 1) * 0.14); CardArt.face((c.translate(-54, -78), c), Catalog.card(k), 108, 151); c.restore(); });
+        c.fillStyle = '#d2263b'; c.fillRect(0, h - 40, w, 40); c.fillStyle = '#fff'; c.font = font(24); c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('LIVE  ·  CARD CHAMPIONSHIP', w / 2, h - 19);
+      });
+      hang(m, side, a + 0.05, a + 0.95, 1.54, 2.07, '#ffffff', { tex, glow: 1 }, 0.055);
+    },
+    trophy(m, g, x, z) {
+      shade(g, x - 0.38, z - 0.25, x + 0.38, z + 0.25);
+      m.rbox(x - 0.4, 0, z - 0.24, x + 0.4, 0.12, z + 0.24, 0.015, '#3a2519', { gloss: 0.6 });
+      for (const k of [-1, 1]) m.rbox(x + k * 0.385 - 0.015, 0.1, z - 0.24, x + k * 0.385 + 0.015, 1.7, z + 0.24, 0.006, '#4b3021', { gloss: 0.6 });
+      m.rbox(x - 0.4, 0.1, z - 0.24, x + 0.4, 1.7, z - 0.22, 0.004, '#2a3550'); m.rbox(x - 0.42, 1.68, z - 0.26, x + 0.42, 1.76, z + 0.26, 0.015, '#3a2519', { gloss: 0.6 });
+      flat(m, x - 0.35, z - 0.05, x + 0.35, z + 0.03, 1.675, '#fff2cc', { n: [0, -1, 0], glow: 1 });
+      for (const y of [0.13, 0.66, 1.18]) {
+        if (y > 0.2) m.rbox(x - 0.38, y - 0.02, z - 0.22, x + 0.38, y, z + 0.22, 0.004, '#5d3d2a', { gloss: 0.5 });
+        [-0.22, 0, 0.22].forEach((dx, i) => {
+          const c = [['#f1bd45', '#dfe3ea', '#c98a55'], ['#dfe3ea', '#f1bd45', '#f1bd45'], ['#c98a55', '#f1bd45', '#dfe3ea']][Math.round(y * 2)][i], k = 0.8 + ((i + Math.round(y * 5)) % 3) * 0.13, o = { x: x + dx, z, gloss: 1.8, seg: 14 };
+          m.loft([[y, 0.055 * k, 0.055 * k], [y + 0.05 * k, 0.05 * k, 0.05 * k]], '#22242c', { ...o, gloss: 0.6 });
+          m.loft([[y + 0.05 * k, 0.03 * k, 0.03 * k], [y + 0.12 * k, 0.012 * k, 0.012 * k], [y + 0.17 * k, 0.03 * k, 0.03 * k], [y + 0.24 * k, 0.068 * k, 0.068 * k], [y + 0.33 * k, 0.076 * k, 0.076 * k], [y + 0.332 * k, 0.05 * k, 0.05 * k]], c, o);
+          for (const q of [-1, 1]) m.rod([x + dx + q * 0.066 * k, y + 0.3 * k, z], [x + dx + q * 0.1 * k, y + 0.24 * k, z], 0.008, 0.008, c, { gloss: 1.8, seg: 6 });
+        });
+      }
+      g.quad([[x - 0.37, 1.68, z + 0.235], [x + 0.37, 1.68, z + 0.235], [x + 0.37, 0.13, z + 0.235], [x - 0.37, 0.13, z + 0.235]], '#cfe8ff20', { unlit: true });
+    },
+    jukebox(m, g, x, z) {
+      shade(g, x - 0.36, z - 0.26, x + 0.36, z + 0.3);
+      m.rbox(x - 0.37, 0, z - 0.26, x + 0.37, 1.12, z + 0.24, 0.05, '#7a2b1c', { gloss: 1 });
+      const n = 9; // the lit arch
+      for (const [rad, c] of [[0.36, '#ffb347'], [0.29, '#ff4f8b'], [0.22, '#5fd8ff']]) for (let i = 0; i < n; i++) { const a = Math.PI * i / n, b = Math.PI * (i + 1) / n; m.rod([x + Math.cos(a) * rad, 1.1 + Math.sin(a) * rad, z + 0.2], [x + Math.cos(b) * rad, 1.1 + Math.sin(b) * rad, z + 0.2], 0.026, 0.026, c, { glow: 0.95, seg: 8 }); }
+      for (let i = 0; i < 12; i++) { const y = 1.1 + i * 0.027, half = Math.sqrt(Math.max(0, 0.36 ** 2 - (y - 1.1) ** 2)); if (half > 0.03) m.box(x - half, y, z - 0.24, x + half, y + 0.028, z + 0.17, '#7a2b1c', { gloss: 0.8 }); }
+      for (const k of [-1, 1]) m.rod([x + k * 0.33, 0.14, z + 0.235], [x + k * 0.33, 1.08, z + 0.235], 0.026, 0.026, '#ffb347', { glow: 0.95 });
+      m.quad([[x - 0.25, 1.0, z + 0.245], [x + 0.25, 1.0, z + 0.245], [x + 0.25, 0.68, z + 0.245], [x - 0.25, 0.68, z + 0.245]], '#ffffff', { tex: T.sign('♫ PLAY', '#1b1240', '#7dffea', 256, 160, 'free today'), glow: 0.9, n: [0, 0, 1] });
+      for (let i = 0; i < 9; i++) m.rbox(x - 0.25, 0.16 + i * 0.052, z + 0.24, x + 0.25, 0.185 + i * 0.052, z + 0.252, 0.004, '#d9b25a', { gloss: 1.4 });
+    },
+    claw(m, g, x, z) {
+      shade(g, x - 0.38, z - 0.36, x + 0.38, z + 0.4);
+      m.rbox(x - 0.4, 0, z - 0.38, x + 0.4, 0.8, z + 0.38, 0.035, '#e0457b', { gloss: 0.9 });
+      m.rbox(x - 0.4, 1.7, z - 0.38, x + 0.4, 1.94, z + 0.38, 0.035, '#e0457b', { gloss: 0.9 });
+      m.quad([[x - 0.34, 1.92, z + 0.385], [x + 0.34, 1.92, z + 0.385], [x + 0.34, 1.73, z + 0.385], [x - 0.34, 1.73, z + 0.385]], '#ffffff', { tex: T.sign('GRAB ONE!', '#ffe14d', '#7a1240', 384, 108), glow: 0.95, n: [0, 0, 1] });
+      for (const [a, b] of [[-0.375, -0.355], [0.375, -0.355], [-0.375, 0.355], [0.375, 0.355]]) m.rod([x + a, 0.78, z + b], [x + a, 1.72, z + b], 0.02, 0.02, '#f4f6fb', { gloss: 1, caps: false });
+      m.rbox(x - 0.3, 0.84, z + 0.36, x + 0.3, 0.87, z + 0.47, 0.01, '#2b2e3a', { gloss: 0.8 });
+      m.rod([x - 0.12, 0.87, z + 0.42], [x - 0.12, 0.96, z + 0.42], 0.008, 0.008, '#c8ccd4', { gloss: 1 }); m.ball([x - 0.12, 0.98, z + 0.42], 0.026, 0.026, 0.026, '#ff4d5e', { gloss: 1.4 }); m.ball([x + 0.12, 0.875, z + 0.42], 0.03, 0.014, 0.03, '#4fd18b', { gloss: 1.2, glow: 0.4 });
+      const r = seeded(21);
+      for (let i = 0; i < 15; i++) product(m, 'plush', x - 0.27 + (i % 5) * 0.135, 0.79 + Math.floor(i / 10) * 0.12 + r() * 0.03, z - 0.22 + (Math.floor(i / 5) % 3) * 0.19, 0.13, r() < 0.8 ? 1 : -1, i);
+      m.rod([x + 0.06, 1.7, z], [x + 0.06, 1.42, z], 0.007, 0.007, '#c8ccd4', { gloss: 1 }); m.ball([x + 0.06, 1.41, z], 0.04, 0.03, 0.04, '#c8ccd4', { gloss: 1.5 });
+      for (let i = 0; i < 3; i++) { const a = i * TAU / 3; m.rod([x + 0.06, 1.4, z], [x + 0.06 + Math.cos(a) * 0.09, 1.33, z + Math.sin(a) * 0.09], 0.008, 0.008, '#c8ccd4', { gloss: 1.4 }); m.rod([x + 0.06 + Math.cos(a) * 0.09, 1.33, z + Math.sin(a) * 0.09], [x + 0.06 + Math.cos(a) * 0.04, 1.25, z + Math.sin(a) * 0.04], 0.008, 0.005, '#c8ccd4', { gloss: 1.4 }); }
+      for (const k of [-1, 1]) { g.quad([[x - 0.37, 1.71, z + k * 0.36], [x + 0.37, 1.71, z + k * 0.36], [x + 0.37, 0.8, z + k * 0.36], [x - 0.37, 0.8, z + k * 0.36]], '#cfe8ff1e', { unlit: true }); g.quad([[x + k * 0.38, 1.71, z - 0.35], [x + k * 0.38, 1.71, z + 0.35], [x + k * 0.38, 0.8, z + 0.35], [x + k * 0.38, 0.8, z - 0.35]], '#cfe8ff1e', { unlit: true }); }
+    },
+    dragon(m, g, x, z) {
+      const c = '#eeb22f', d = '#c98a17', o = { gloss: 1.8, seg: 14, ring: 10 };
+      shade(g, x - 0.42, z - 0.42, x + 0.42, z + 0.42);
+      m.rbox(x - 0.42, 0, z - 0.42, x + 0.42, 0.1, z + 0.42, 0.02, '#2a2c36', { gloss: 0.8 }); m.rbox(x - 0.36, 0.1, z - 0.36, x + 0.36, 0.4, z + 0.36, 0.02, '#3b3e4c', { gloss: 0.8 });
+      // Tail curled round the base, then body, neck and head.
+      const line = (pts, r0, r1, col = c) => { for (let i = 0; i + 1 < pts.length; i++) { const k = i / (pts.length - 1), q = (i + 1) / (pts.length - 1); m.rod(pts[i], pts[i + 1], r0 + (r1 - r0) * k, r0 + (r1 - r0) * q, col, { ...o, seg: 10 }); } };
+      line(Array.from({ length: 11 }, (_, i) => { const a = -1.2 + i * 0.42; return [x + Math.cos(a) * 0.29, 0.46 + i * 0.004, z + Math.sin(a) * 0.29]; }), 0.075, 0.015);
+      m.ball([x, 0.68, z - 0.02], 0.17, 0.25, 0.19, c, o); m.ball([x, 0.66, z + 0.09], 0.12, 0.2, 0.11, '#ffe08a', o);
+      const neck = [[x, 0.86, z + 0.02], [x, 1.02, z - 0.05], [x, 1.18, z - 0.03], [x, 1.32, z + 0.06]]; line(neck, 0.11, 0.075);
+      m.ball([x, 1.37, z + 0.1], 0.09, 0.08, 0.11, c, o); m.ball([x, 1.335, z + 0.21], 0.055, 0.045, 0.09, c, o);
+      for (const k of [-1, 1]) {
+        m.rod([x + k * 0.045, 1.42, z + 0.05], [x + k * 0.1, 1.58, z - 0.08], 0.022, 0.003, '#fff0c0', o); m.ball([x + k * 0.055, 1.395, z + 0.165], 0.018, 0.02, 0.012, '#d2263b', { ...o, glow: 0.8 }); m.ball([x + k * 0.022, 1.355, z + 0.295], 0.008, 0.008, 0.006, '#5d3a08');
+        m.ball([x + k * 0.14, 0.5, z + 0.08], 0.075, 0.1, 0.12, c, o); m.rod([x + k * 0.13, 0.78, z + 0.1], [x + k * 0.17, 0.62, z + 0.2], 0.04, 0.025, c, o);
+        // Wings: fingers with skin between them.
+        const s = [x + k * 0.1, 0.92, z - 0.1], tips = [[x + k * 0.36, 1.5, z - 0.2], [x + k * 0.46, 1.28, z - 0.26], [x + k * 0.44, 1.02, z - 0.26], [x + k * 0.3, 0.84, z - 0.2]];
+        for (const t of tips) m.rod(s, t, 0.018, 0.005, d, { ...o, seg: 6 });
+        for (let i = 0; i < 3; i++) for (const flip of [0, 1]) m.quad(flip ? [s, tips[i + 1], tips[i], s] : [s, tips[i], tips[i + 1], s], '#f6cc5c', { gloss: 1.2 });
+      }
+      for (let i = 0; i < 6; i++) m.rod([x, 0.86 + i * 0.09, z - 0.17 + i * 0.022], [x, 0.93 + i * 0.09, z - 0.24 + i * 0.024], 0.025, 0.002, d, { ...o, seg: 6 });
+    },
+  };
+
   /* ---------- meshes are kept until what they show changes ---------- */
   const kept = new Map();
   function keep(slot, key, build) {
@@ -633,18 +791,23 @@ const Render = (() => {
     const { W, H } = World.size(s);
     if (W !== roomW || H !== roomH || !sunM) { roomW = W; roomH = H; setUpLight(); }
     const fixed = [], props = [];
-    fixed.push(keep('shell', JSON.stringify([W, H, s.name, s.open, s.upgrades.lighting]), (m, g) => shell(m, g, s)));
+    fixed.push(keep('shell', JSON.stringify([W, H, s.name, s.open, s.upgrades.lighting, s.style]), (m, g) => shell(m, g, s)));
     fixed.push(keep('city', JSON.stringify([H, s.name]), (m, g) => City.build(m, g, { H, name: s.name, part: 'rest' })));
     // The shop front, lamps and trees also throw shadows.
     const front = keep('front', JSON.stringify([H, s.name]), (m, g) => City.build(m, g, { H, name: s.name, part: 'casters' }));
     fixed.push(front);
     cast.length = 0; cast.push(fixed[0], front);
     props.push(keep('counter', String(s.upgrades.register), (m, g) => counter(m, g, s)));
-    props.push(keep('display', JSON.stringify([s.upgrades.display, s.display.map((d) => [d.card, d.price])]), (m, g) => display(m, g, s)));
+    props.push(keep('display', JSON.stringify([s.upgrades.display, s.display.filter((d) => !d.at).map((d) => [d.card, d.price, d.grade])]), (m, g) => display(m, g, s)));
     if (s.storage) props.push(keep('rack', JSON.stringify(s.storage), (m, g) => rack(m, g, s)));
     const arrived = (s.deliveries || []).filter((d) => d.arrived);
     if (arrived.length) props.push(keep('parcels', JSON.stringify(arrived.map((d) => d.items)), (m, g) => parcels(m, g, arrived)));
     for (const f of s.fixtures) {
+      if (f.kind === 'vitrine') {
+        const cards = s.display.filter((d) => d.at === f.id);
+        props.push(keep(f.id, JSON.stringify([f.x, f.y, cards.map((d) => [d.card, d.grade, d.price])]), (m, g) => vitrine(m, g, f, cards)));
+        continue;
+      }
       const key = f.type === 'shelf' ? JSON.stringify([f.x, f.y, f.product, f.count, f.product && s.prices[f.product], s.upgrades.shelves]) : JSON.stringify([f.x, f.y, f.kind, H]);
       props.push(keep(f.id, key, (m, g) => (f.type === 'shelf' ? shelf(m, g, f, s) : decor(m, g, f, H))));
     }
@@ -657,7 +820,7 @@ const Render = (() => {
     if (s.storage) targets.push({ kind: 'rack', rect: { x: 0, y: 1, w: 0.3, h: 2 }, min: [0, 0, 1.05], max: [0.34, 2.14, 2.95] });
     if (arrived.length) targets.push({ kind: 'delivery', rect: World.DELIVERY, min: [0.05, 0, World.DELIVERY.y], max: [1, arrived.length > 2 ? 1.05 : 0.6, World.DELIVERY.y + 1] });
     for (const f of s.fixtures) {
-      if (World.layerOf(f) === 'solid') targets.push({ kind: f.type, id: f.id, rect: World.rectOf(f), min: [f.x + 0.07, 0, f.y + 0.18], max: [f.x + 0.93, f.type === 'shelf' ? 1.84 : 1.2, f.y + 0.82] });
+      if (World.layerOf(f) === 'solid') targets.push({ kind: f.type, id: f.id, rect: World.rectOf(f), min: [f.x + 0.07, 0, f.y + 0.18], max: [f.x + 0.93, f.type === 'shelf' || f.kind === 'vitrine' ? 1.84 : 1.2, f.y + 0.82] });
       else if (World.layerOf(f) === 'wall') targets.push({ kind: 'decor', id: f.id, rect: World.rectOf(f), min: f.y === 0 ? [f.x + 0.05, 0.9, 0] : [0, 0.9, f.y + 0.05], max: f.y === 0 ? [f.x + 0.95, 2.45, 0.1] : [0.1, 2.45, f.y + 0.95] });
     }
     return { fixed, props };
@@ -698,6 +861,41 @@ const Render = (() => {
 
   // A smooth limb piece: [height, radius] from the lower end to the upper end.
   const limb = (m, rings, colour, o) => m.loft(rings.map(([y, r]) => [y, r, r]), colour, { seg: 12, ...o });
+
+  // What gives a customer away: built around the head and shoulders of a standing person.
+  const WEAR = {
+    kid(m) { // cap turned backwards and a school bag
+      m.loft([[1.7, 0.128, 0.138, 0.006], [1.75, 0.118, 0.126, 0.006], [1.79, 0.08, 0.086, 0.006], [1.812, 0.002, 0.002, 0.006]], '#ff5d3c', { seg: 18 });
+      m.ball([0, 1.712, 0.14], 0.075, 0.009, 0.06, '#d8432a', { seg: 12, ring: 6 });
+      m.rbox(-0.12, 1.05, 0.1, 0.12, 1.38, 0.24, 0.04, '#3b82f6', { gloss: 0.3 }); m.rbox(-0.09, 1.08, 0.235, 0.09, 1.2, 0.262, 0.015, '#ffd23f');
+    },
+    collector(m) { // a card binder under the arm and a magnifier round the neck
+      m.obox([0.2, 1.0, -0.06], [0, 0, 1], [0, 1, 0], [1, 0, 0], 0.26, 0.32, 0.05, 0.01, '#8b1e2d', { gloss: 0.7 });
+      m.rod([-0.05, 1.42, -0.075], [0, 1.2, -0.13], 0.004, 0.004, '#c9a45a', { seg: 5 }); m.rod([0.05, 1.42, -0.075], [0, 1.2, -0.13], 0.004, 0.004, '#c9a45a', { seg: 5 });
+      m.ball([0, 1.17, -0.133], 0.032, 0.032, 0.008, '#c9a45a', { gloss: 1.5 }); m.ball([0, 1.17, -0.138], 0.025, 0.025, 0.006, '#cfeaff', { gloss: 1.8 });
+    },
+    hurry(m) { m.rbox(-0.018, 1.15, -0.128, 0.018, 1.43, -0.108, 0.004, '#c0392b'); m.rbox(-0.026, 1.41, -0.115, 0.026, 1.445, -0.09, 0.005, '#a02c20'); m.rod([-0.13, 1.4, 0.03], [0.17, 0.95, 0.09], 0.012, 0.012, '#4a2f1f', { seg: 6 }); m.rbox(0.14, 0.78, -0.06, 0.24, 1.0, 0.18, 0.02, '#5b3a26', { gloss: 0.6 }); },
+    gran(m) { // a bun, round glasses and a knitted shawl
+      m.ball([0, 1.8, 0.05], 0.062, 0.052, 0.062, '#d9d9de');
+      m.loft([[1.24, 0.215, 0.14], [1.33, 0.225, 0.132], [1.42, 0.195, 0.1], [1.468, 0.09, 0.08]], '#c86f92', { gloss: 0.1 }); m.ball([0, 1.38, -0.12], 0.018, 0.018, 0.01, '#ffd54a', { gloss: 1.5 });
+      for (const k of [-1, 1]) for (let i = 0; i < 8; i++) { const a = i * TAU / 8, b = (i + 1) * TAU / 8; m.rod([k * 0.042 + Math.cos(a) * 0.027, 1.64 + Math.sin(a) * 0.025, -0.13], [k * 0.042 + Math.cos(b) * 0.027, 1.64 + Math.sin(b) * 0.025, -0.13], 0.003, 0.003, '#c9a45a', { seg: 4, caps: false, gloss: 1.2 }); }
+    },
+    rich(m) { // top hat, white shirt front, bow tie
+      m.loft([[1.735, 0.18, 0.19], [1.745, 0.18, 0.19], [1.748, 0.12, 0.128], [1.96, 0.13, 0.138], [1.965, 0.002, 0.002]], '#17181f', { seg: 20, gloss: 0.7 }); m.loft([[1.75, 0.124, 0.132], [1.785, 0.126, 0.134]], '#b3202c', { seg: 20 });
+      m.quad([[-0.055, 1.455, -0.115], [0.055, 1.455, -0.115], [0.022, 1.12, -0.128], [-0.022, 1.12, -0.128]], '#f6f4ee', { n: [0, 0, -1] });
+      for (const k of [-1, 1]) m.ball([k * 0.028, 1.45, -0.115], 0.03, 0.018, 0.01, '#b3202c', { gloss: 0.8 });
+      m.rod([-0.11, 1.2, -0.115], [0.02, 1.13, -0.13], 0.005, 0.005, '#ffd54a', { gloss: 1.8, seg: 5 });
+    },
+    streamer(m) { // headset with a glowing rim, camera on the chest
+      for (let i = 0; i < 10; i++) { const a = Math.PI * i / 10, b = Math.PI * (i + 1) / 10; m.rod([Math.cos(a) * 0.135, 1.66 + Math.sin(a) * 0.15, 0.01], [Math.cos(b) * 0.135, 1.66 + Math.sin(b) * 0.15, 0.01], 0.012, 0.012, '#1c1d28', { seg: 6 }); }
+      for (const k of [-1, 1]) { m.ball([k * 0.135, 1.635, 0.01], 0.03, 0.05, 0.045, '#1c1d28', { gloss: 0.8 }); m.ball([k * 0.158, 1.635, 0.01], 0.01, 0.034, 0.03, '#38f2c2', { glow: 1 }); }
+      m.rod([0.13, 1.61, -0.02], [0.05, 1.565, -0.14], 0.006, 0.006, '#1c1d28', { seg: 5 }); m.rbox(-0.045, 1.22, -0.18, 0.045, 1.29, -0.11, 0.012, '#20222c', { gloss: 0.9 }); m.ball([0, 1.255, -0.185], 0.024, 0.024, 0.014, '#5a86b8', { gloss: 2 }); m.ball([0.033, 1.28, -0.182], 0.006, 0.006, 0.004, '#ff3b3b', { glow: 1 });
+    },
+    thief(m) { // beanie and a mask over the eyes
+      m.loft([[1.665, 0.129, 0.138, 0.008], [1.7, 0.132, 0.14, 0.008], [1.75, 0.118, 0.124, 0.008], [1.795, 0.07, 0.074, 0.008], [1.808, 0.002, 0.002, 0.008]], '#15161c', { seg: 18 });
+      m.rbox(-0.1, 1.625, -0.127, 0.1, 1.662, -0.1, 0.008, '#0d0e13'); for (const k of [-1, 1]) m.ball([k * 0.04, 1.643, -0.128], 0.014, 0.008, 0.004, '#ffffff', { seg: 8, ring: 5, glow: 0.4 });
+    },
+  };
 
   const looks = new Map();
   function figure(L, seed) {
@@ -807,11 +1005,14 @@ const Render = (() => {
     const f = figure(a.look, seed), p = t * 7.2 + (a.phase || 0), moving = a.moving;
     const step = moving ? Math.sin(p) : 0, cheer = a.anim === 'cheer', working = a.anim === 'work' || a.anim === 1;
     const lift = cheer ? Math.abs(Math.sin(t * 9)) * 0.09 : moving ? Math.abs(Math.cos(p)) * 0.028 : Math.sin(t * 1.7 + (a.phase || 0)) * 0.003;
-    const height = 0.95 + (seed % 9) * 0.011;
+    const height = (0.95 + (seed % 9) * 0.011) * (a.size || 1);
     // Some people are slimmer and some are broader.
-    const girth = height * (0.92 + ((seed >>> 13) % 6) * 0.04);
+    const girth = height * (a.size && a.size < 0.9 ? 1.1 : 1) * (0.92 + ((seed >>> 13) % 6) * 0.04);
     const root = M.mul(M.stand(a.x, lift, a.y, a.yaw), new Float32Array([girth, 0, 0, 0, 0, height, 0, 0, 0, 0, girth, 0, 0, 0, 0, 1]));
     out.push([f.body, root]);
+    // Children have bigger heads than their size suggests; small extras show who somebody is.
+    const extra = WEAR[a.kind];
+    if (extra) out.push([keep('wear:' + a.kind, a.kind, extra).solid, root]);
     for (const k of [-1, 1]) {
       let arm = -k * step * 0.42, bend = 0.18 + (moving ? 0.12 : 0), out2 = 0.07;
       if (a.hold) { arm = 0.3; bend = 1.3; out2 = 0.1; }
@@ -1090,6 +1291,7 @@ const Render = (() => {
   }
 
   function pill(text, x, y, colour, bg, size) {
+    text = I18N.t(text);
     ctx.font = font(size, 800);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     const w = ctx.measureText(text).width + size;
@@ -1102,7 +1304,7 @@ const Render = (() => {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
     for (const a of v.actors) {
-      const p = project(a.x, 2.0, a.y);
+      const p = project(a.x, 2.0 * (a.size || 1) + (a.size < 0.9 ? 0.1 : 0), a.y);
       if (p.depth < 0.4 || p.depth > 16 || p.x < -60 || p.x > width + 60 || hidden(a.x, 1.6, a.y)) continue;
       const size = Math.max(10, Math.min(15, 42 / p.depth));
       let y = p.y;

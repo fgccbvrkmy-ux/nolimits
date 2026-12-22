@@ -15,6 +15,7 @@
     token: store.get('token'), me: null, shops: [], shop: null, role: null, temporary: false,
     pos: { x: 1.5, y: 6.5 }, face: 1, cam: { yaw: 0.46, pitch: -0.27 }, turn: null, held: null, others: new Map(), customers: new Map(), staff: new Map(), emotes: {}, chat: [], unread: 0,
     reveal: null, finalReveal: null, watch: null, hidden: new Set(), place: null, path: null, arrive: null, want: session.get(), mist: [], chase: null, sprayAt: 0,
+    lots: null, offers: null, friends: null, directory: null, skew: 0, buddy: null, now: () => Date.now() + S.skew,
     join: (params.get('join') || '').replace(/\D/g, '').slice(0, 6), visit: (params.get('visit') || '').toUpperCase().slice(0, 6), ready: false,
   };
   if (S.join || S.visit) S.want = null; // an invitation link always shows the join screen
@@ -22,7 +23,7 @@
   // A player link (#key=…) moves your player to this device.
   const keyLink = /#key=([A-Za-z0-9_-]{32})/.exec(location.hash);
   if (keyLink) {
-    if (!S.token || S.token === keyLink[1] || confirm('Switch this device to the player from that link?')) { S.token = keyLink[1]; store.set('token', S.token); S.want = null; }
+    if (!S.token || S.token === keyLink[1] || confirm(I18N.t('Switch this device to the player from that link?'))) { S.token = keyLink[1]; store.set('token', S.token); S.want = null; }
     history.replaceState(null, '', location.pathname + location.search);
   }
 
@@ -56,10 +57,12 @@
     S.path = null;
     S.synced = false;
     const bar = $('netbar');
-    bar.textContent = tries > 4 ? 'Still trying to reconnect… A sleeping server can take a minute to wake up.' : 'Reconnecting…';
+    bar.textContent = I18N.t(tries > 4 ? 'Still trying to reconnect… A sleeping server can take a minute to wake up.' : 'Reconnecting…');
     bar.hidden = false;
   });
+  const market = (m) => { S.skew = m.now - Date.now(); Catalog.setMarket(m.step, m.pressure); };
   Net.on('welcome', (m) => {
+    if (m.market) market(m.market);
     S.me = m.you;
     S.synced = true;
     S.shops = m.shops;
@@ -92,6 +95,7 @@
       S.others.clear(); S.customers.clear(); S.staff.clear(); S.chat = []; S.unread = 0; S.hidden.clear(); S.watch = null; S.finalReveal = null; S.place = null; S.mist = []; S.chase = null;
       UI.close();
     }
+    Market.again();
     S.want = m.role === 'owner' ? { shopId: m.shopId } : { visit: m.shop.visitCode };
     session.set(S.want);
     if (location.search) history.replaceState(null, '', location.pathname);
@@ -112,11 +116,34 @@
     if (m.patch.queue) Till.update();
     if (m.patch.storage && S.held && !(S.shop.storage[S.held] > 0)) { S.held = null; UI.toast('The carton is empty.'); }
   });
+  Net.on('market', (m) => { market(m); if (S.shop) UI.changed(['market']); });
+  Net.on('lots', (m) => {
+    // Somebody bid while you watch: the hammer knocks.
+    const before = new Map((S.lots || []).map((l) => [l.id, l.n]));
+    S.lots = m.list;
+    if (S.lots.some((l) => before.has(l.id) && l.n > before.get(l.id) && !l.lead)) Sound.tick();
+    UI.changed(['lots']);
+  });
+  Net.on('offers', (m) => { S.offers = m.list; UI.changed(['offers']); });
+  Net.on('friends', (m) => { S.friends = m; S.friendsAt = Date.now(); if (S.shop) UI.changed(['friends', 'me']); });
+  Net.on('directory', (m) => { S.directory = m.list; UI.changed(['directory']); });
+  Net.on('graded', (m) => Market.graded(m));
+  // A friend asks you to come over.
+  Net.on('call', (m) => {
+    const { h, btn } = UI, old = $('call');
+    if (old) old.remove();
+    const go = (msg) => { box.remove(); S.want = null; request(msg, 'entered'); };
+    const box = h('div', { id: 'call' }, h('div', { class: 'box' }, h('h2', {}, `${m.from} invites you`), h('p', {}, m.join ? `Run “${m.shop}” together?` : `Come over to “${m.shop}”?`),
+      h('div', { class: 'row', style: 'justify-content:center' }, btn(m.join ? 'Join as co-owner' : 'Visit', () => go(m.join ? { t: 'join', code: m.join } : { t: 'visit', code: m.visit }), { class: 'good', id: 'call-go' }), btn('Not now', () => box.remove(), { class: 'ghost' }))));
+    document.body.append(box);
+    Sound.chime();
+  });
   Net.on('me', (m) => { S.me = m.me; UI.changed(['me']); });
   Net.on('peers', (m) => {
     const known = new Set(m.list.map((p) => p.id));
     for (const id of S.others.keys()) if (!known.has(id)) S.others.delete(id);
     for (const p of m.list) if (p.id !== S.me.id) S.others.set(p.id, Object.assign(S.others.get(p.id) || { x: null }, p));
+    if (S.shop) UI.changed(['peers']);
   });
   Net.on('pos', (m) => {
     for (const [id, x, y, moving, face, anim, yaw, hold] of m.p) {
@@ -139,7 +166,7 @@
     };
     // A bell when someone steps in off the street.
     for (const [id, x] of m.c) { const c = S.customers.get(id); if (c && c.tx < 0 && x >= 0) Sound.chime(); }
-    sync(S.customers, m.c, ([, tx, ty, moving, tint, bubble, bag, smell]) => ({ tx, ty, moving, tint, bubble, bag, smell }));
+    sync(S.customers, m.c, ([, tx, ty, moving, tint, bubble, bag, smell, kind, flee]) => ({ tx, ty, moving, tint, bubble, bag, smell, kind, flee }));
     sync(S.staff, m.e, ([role, tx, ty, moving, busy]) => ({ tx, ty, moving, role, anim: busy }));
   });
   Net.on('correct', (m) => { S.pos = { x: m.x, y: m.y }; S.path = null; });
@@ -154,6 +181,11 @@
   });
   Net.on('event', (m) => {
     if (m.kind === 'watch') return UI.toast(m.text, 'watch', () => { const r = (S.shop.reveals || []).find((x) => !x.owners.includes(S.me.id)); if (r) { S.watch = r.id; UI.close(); UI.renderOverlay(); } });
+    if (m.kind === 'goal') { if (!$('moment')) Sound.quest(); return UI.toast(m.text, 'goal', () => UI.open('goals', { tab: /Achievement/.test(m.text) ? 'ach' : 'daily' })); }
+    if (m.kind === 'graded') { Sound.chime(); return UI.toast(m.text, 'graded', () => UI.open('market', { tab: 'grading' })); }
+    if (m.kind === 'friend') { Sound.chime(); return UI.toast(m.text, 'friend', () => UI.open('friends')); }
+    if (m.kind === 'win' && !$('moment') && !Opener.waiting) { Sound.win(); FX.confetti(60); }
+    if (m.kind === 'bad' && m.text.startsWith('🥷')) Sound.alarm();
     UI.toast(m.text, m.kind);
   });
   Net.on('chat', (m) => { S.chat.push(m); if (S.chat.length > 50) S.chat.shift(); S.emotes[m.id] = { say: m.text.slice(0, 28), at: performance.now() }; UI.chat(m); });
@@ -165,6 +197,8 @@
   Net.on('kicked', (m) => { UI.toast(m.reason, 'bad'); goHome(); });
 
   function goHome() {
+    for (const id of ['moment', 'call']) if ($(id)) $(id).remove();
+    FX.stop();
     S.shop = null; S.role = null; S.want = null; session.set(null); S.path = null; S.place = null; S.finalReveal = null; S.watch = null; S.held = null; S.turn = null;
     Till.close(); stopHold(); if (document.pointerLockElement) document.exitPointerLock();
     $('hint').hidden = true;
@@ -349,6 +383,25 @@
     const path = World.route(World.grid(S.shop), S.pos.x, S.pos.y, c.x, c.y);
     if (path) { S.chase = c; walk(path, () => { S.chase = null; spray(c); }); }
   }
+  /* ---------- shoplifters ---------- */
+  const thieves = () => [...S.customers.values()].filter((c) => c.flee && c.x !== undefined);
+  const caught = (c) => { const id = [...S.customers].find(([, v]) => v === c); if (id) act('catch', { id: id[0] }); };
+  // Run after one; the chase keeps following until you are close enough.
+  function pursue(c) {
+    if (S.role !== 'owner') return;
+    if (gap(c) <= 1.9) return caught(c);
+    S.hunt = c; S.huntAt = 0;
+  }
+  function hunting(now) {
+    const c = S.hunt;
+    if (!c) return;
+    if (![...S.customers.values()].includes(c) || !c.flee) { S.hunt = null; S.path = null; return; }
+    if (gap(c) <= 1.9) { S.hunt = null; S.path = null; S.arrive = null; return caught(c); }
+    if (now - S.huntAt < 350) return;
+    S.huntAt = now;
+    const path = World.route(World.grid(S.shop), S.pos.x, S.pos.y, c.tx, c.ty);
+    if (path && path.length) walk(path);
+  }
   // A few items may be on their way at once, so a slow connection does not slow your hands.
   let placing = 0;
   async function stockOne(id) {
@@ -371,8 +424,9 @@
   // Rip open one pack: off the shelf you are looking at, or out of storage.
   const packsInStorage = () => Object.keys(Catalog.SETS).filter((id) => (S.shop.storage['pack_' + id] || 0) > 0);
   function openOne(set, fixture) { App.openPacks(set, 1, fixture); }
+  const isCab = (t) => t.kind === 'decor' && (S.shop.fixtures.find((f) => f.id === t.id) || {}).kind === 'vitrine';
   function use(t) {
-    if (S.role === 'visitor') { if (t.kind === 'display') UI.open('display'); return; }
+    if (S.role === 'visitor') { if (t.kind === 'display') UI.open('display', { only: true }); else if (isCab(t)) UI.open('display', { at: t.id }); return; }
     if (t.kind === 'delivery') unpack();
     else if (t.kind === 'door') act('setOpen', { open: !S.shop.open });
     else if (t.kind === 'rack') {
@@ -380,6 +434,7 @@
       if (have.length === 1 && !S.held) holdCarton(have[0]); else UI.open('rack');
     } else if (t.kind === 'shelf') { if (S.held) stockOne(t.id); else UI.open('shelf', { id: t.id }); }
     else if (t.kind === 'display') UI.open('display');
+    else if (t.kind === 'decor' && isCab(t)) UI.open('display', { at: t.id });
     else if (t.kind === 'decor' && (S.shop.fixtures.find((f) => f.id === t.id) || {}).kind === 'bench') UI.open('together');
   }
 
@@ -392,7 +447,11 @@
     S.chase = null;
     const smelly = stinkers().filter((c) => { const p = Render.project(c.x, 1.15, c.y); return p.depth > 0.3 && p.depth < 9 && Math.abs(px - p.x) < 24 + 90 / p.depth && Math.abs(py - p.y) < 30 + 190 / p.depth; }).sort((a, b) => gap(a) - gap(b))[0];
     if (smelly && S.role === 'owner') return chase(smelly);
+    S.hunt = null;
+    const thief = thieves().filter((c) => { const p = Render.project(c.x, 1.15, c.y); return p.depth > 0.3 && p.depth < 16 && Math.abs(px - p.x) < 34 + 90 / p.depth && Math.abs(py - p.y) < 40 + 190 / p.depth; })[0];
+    if (thief && S.role === 'owner') return pursue(thief);
     const mark = Render.markAt(px, py);
+    if (mark === 'thief' && thieves().length) return pursue(thieves()[0]);
     if (mark === 'stink' && stinkers().length) return chase(stinkers().sort((a, b) => gap(a) - gap(b))[0]);
     if (mark === 'counter') return goRegister();
     if (mark && findTarget(mark)) return goUse(findTarget(mark));
@@ -499,13 +558,15 @@
   function describe(t) {
     const s = S.shop, f = t.id && s.fixtures.find((x) => x.id === t.id);
     if (t.kind === 'shelf' && f) return f.product ? `${Catalog.PRODUCTS[f.product].name} ${f.count}/${cap()} · $${s.prices[f.product]}` : 'Empty shelf';
+    if (isCab(t)) return `Glass cabinet ${s.display.filter((d) => d.at === t.id).length}/${Catalog.DECOR.vitrine.cards}`;
     return { counter: 'Register', display: 'Display case', door: s.open ? 'Open sign' : 'Closed sign', rack: 'Storage', delivery: 'Delivery' }[t.kind] || '';
   }
   // What you can do with one object you are standing at.
   function actionsFor(t) {
     const s = S.shop, out = [];
     const add = (label, fn, cls = '', hold = false) => out.push({ label, fn, cls, hold });
-    if (t.kind === 'display') add('🃏 Display case', () => UI.open('display'));
+    if (t.kind === 'display') add('🃏 Display case', () => use(t));
+    if (isCab(t)) add('🗃️ Glass cabinet', () => use(t));
     if (S.role !== 'owner') return out;
     if (t.kind === 'delivery') add('📦 Unpack', unpack, 'primary');
     if (t.kind === 'door') add(s.open ? '🔒 Close shop' : '🔓 Open shop', () => act('setOpen', { open: !s.open }), s.open ? 'bad' : 'good');
@@ -537,7 +598,9 @@
       }
       next = next.slice(0, 1);
       const smelly = S.role === 'owner' && sprayTarget();
-      if (smelly) next = [{ label: '🧴 Spray (hold)', fn: () => spray(), cls: 'primary', hold: true }];
+      const robber = S.role === 'owner' && thieves().sort((a, b) => gap(a) - gap(b))[0];
+      if (robber) next = [{ label: '🥷 Catch them!', fn: () => pursue(robber), cls: 'bad' }];
+      else if (smelly) next = [{ label: '🧴 Spray (hold)', fn: () => spray(), cls: 'primary', hold: true }];
       if (S.held) next.push({ label: '⬇ Put carton back', fn: putBack, cls: '' });
       if (S.role === 'owner' && !smelly) {
         // A pack off the shelf you stand at, out of the carton in your hands, or from storage.
@@ -567,7 +630,8 @@
   function hint() {
     const s = S.shop, el = $('hint');
     let text = '';
-    if (S.role === 'owner' && !busy() && !S.place && stinkers().some((c) => c.x > 0)) text = sprayTarget() ? 'Hold 🧴 Spray until the green cloud is gone' : 'Someone smells! Tap them before your customers leave';
+    if (S.role === 'owner' && !busy() && !S.place && thieves().length) text = 'Shoplifter! Tap them before they get away';
+    else if (S.role === 'owner' && !busy() && !S.place && stinkers().some((c) => c.x > 0)) text = sprayTarget() ? 'Hold 🧴 Spray until the green cloud is gone' : 'Someone smells! Tap them before your customers leave';
     else if (S.role === 'owner' && !busy() && !S.place) {
       const stocked = s.fixtures.some((f) => f.type === 'shelf' && f.count);
       const space = s.fixtures.some((f) => f.type === 'shelf' && fits(f));
@@ -576,6 +640,7 @@
       else if (s.deliveries.some((d) => d.arrived)) text = 'Your delivery is by the door';
       else if (s.day === 1 && !s.open) text = stocked ? 'Tap the CLOSED sign at the door to open' : 'Take a carton from STORAGE (left wall)';
     }
+    text = I18N.t(text);
     if (el.textContent !== text) el.textContent = text;
     el.hidden = !text;
   }
@@ -592,6 +657,10 @@
   let last = performance.now(), sentAt = 0, sent = { x: 0, y: 0, moving: false, yaw: 0, hold: null }, stepClock = 0;
   const SKINS = ['#f6d7b8', '#e8b48c', '#c98e62', '#9c6644', '#6b4128'], HAIRS = ['#221812', '#4a2f22', '#a5622a', '#e3c16f', '#8a8a96'];
   const SHIRTS = ['#d9534f', '#3f8fd2', '#3aa864', '#d6a62c', '#8e5bc0', '#e0699f', '#4bb3a7', '#8c6d5a'];
+  const base = (tint) => ({ shirt: SHIRTS[tint % 8], skin: SKINS[(tint * 3 + 1) % 5], hair: HAIRS[(tint * 7 + 2) % 5] });
+  // What gives each kind of customer away.
+  const PERSON = { gran: { hair: '#d9d9de', shirt: '#b48ac2' }, rich: { shirt: '#1d1f2b' }, thief: { shirt: '#23252d', hair: '#1a1a1f' }, hurry: { shirt: '#5a7fa8' }, collector: { shirt: '#7a5230' }, streamer: { shirt: '#8a3ffc' } };
+  let drawnAt = 0;
   function frame(now) {
     requestAnimationFrame(frame);
     const dt = Math.min(0.1, (now - last) / 1000);
@@ -615,7 +684,7 @@
       const len = Math.max(1, Math.hypot(strafe, ahead)), sin = Math.sin(S.cam.yaw), cos = Math.cos(S.cam.yaw);
       strafe /= len; ahead /= len;
       dx = (sin * ahead + cos * strafe) * speed; dy = (-cos * ahead + sin * strafe) * speed;
-      S.path = null; S.turn = null;
+      S.path = null; S.turn = null; S.hunt = null;
     } else if (S.path && Net.up) {
       let left = speed;
       while (S.path.length && Math.hypot(S.path[0][0] - S.pos.x, S.path[0][1] - S.pos.y) < 0.06) S.path.shift();
@@ -641,6 +710,7 @@
       if (Math.abs(dyaw) + Math.abs(dp) < 0.01) S.turn = null;
     }
     if (moving) stepClock += dt * 11;
+    hunting(now);
     if (S.chase && gap(S.chase) <= 1.6 && sameSide(S.chase)) { const c = S.chase; S.chase = null; S.path = null; S.arrive = null; spray(c); }
 
     const yaw = Math.round(S.cam.yaw * 100) / 100;
@@ -674,8 +744,8 @@
         if (Math.abs(c.y - World.QUEUE[0][1]) < 0.15 && c.x < 7) c.tyaw = c.x < 3.1 ? 0 : -Math.PI / 2;
         else if (shelf) c.tyaw = heading(shelf.x + 0.5 - c.x, shelf.y + 0.5 - c.y);
       }
-      const tint = c.tint || 0;
-      add({ x: c.x, y: c.y, yaw: c.yaw, moving: c.moving, phase: c.phase, seed: c.seed || (c.seed = Math.floor(c.phase * 99991) + tint * 7), bubble: c.bubble || null, bag: c.bag && c.moving, smell: c.smell, look: { shirt: SHIRTS[tint % 8], skin: SKINS[(tint * 3 + 1) % 5], hair: HAIRS[(tint * 7 + 2) % 5] } });
+      const tint = c.tint || 0, who = Catalog.PEOPLE[c.kind] || Catalog.PEOPLE.regular;
+      add({ x: c.x, y: c.y, yaw: c.yaw, moving: c.moving, phase: c.phase, seed: c.seed || (c.seed = Math.floor(c.phase * 99991) + tint * 7), bubble: c.bubble || null, bag: c.bag && c.moving, smell: c.smell, kind: c.kind, size: who.size || 1, name: who.icon && c.kind !== 'thief' ? who.icon : c.flee ? '🥷' : '', nameColor: '#ffffff', look: PERSON[c.kind] ? { ...base(tint), ...PERSON[c.kind] } : base(tint) });
     }
     for (const e of S.staff.values()) {
       smooth(e);
@@ -689,6 +759,7 @@
       if (S.shop.deliveries.some((d) => d.arrived)) marks.push({ kind: 'delivery', x: 0.5, y: World.DELIVERY.y + 0.5, h: 1.3, text: '📦 UNPACK' });
       else if (S.shop.day === 1 && !S.shop.open && !S.held && !S.shop.fixtures.some((f) => f.type === 'shelf' && f.count)) marks.push({ kind: 'rack', x: 0.2, y: 2, h: 2.2, text: 'START HERE' });
     }
+    if (!seated) for (const c of thieves()) marks.push({ kind: 'thief', x: c.x, y: c.y, h: 2.3, text: '🥷 STOP!' });
     if (!seated) for (const c of stinkers()) if (c.x > 0) marks.push({ kind: 'stink', x: c.x, y: c.y, h: 2.3, text: '🤢 STINKY' });
     // The mist drifts, grows and is gone after half a second or so.
     S.mist = S.mist.filter((p) => now - p.born < 620);
@@ -705,6 +776,9 @@
     const can = S.role === 'owner' && !seated && !S.held && (now - S.sprayAt < 900 || sprayTarget()) ? { spraying } : null;
     const me = S.me.look;
     const push = S.pushAt && now - S.pushAt < 200 ? (now - S.pushAt) / 200 : 0;
+    // Behind a full-screen moment the shop hardly shows: leave the phone's power to the animation.
+    if ($('moment') || (!$('overlay').hidden && now - drawnAt < 160)) { hint(); return; }
+    drawnAt = now;
     Render.draw({
       shop: S.shop, actors, marks, t, moving, mist: puffs, can, players: [S.pos, ...[...S.others.values()].filter((o) => o.x !== null)], items: S.role === 'owner' ? Till.onCounter() : [], ghost: ghost(),
       camera: { x: S.pos.x, z: S.pos.y, yaw: S.cam.yaw, pitch: S.cam.pitch, shift: viewShift(dt), bob: moving ? Math.sin(stepClock) * 0.025 : 0 },
@@ -729,7 +803,10 @@
     startPlacing: (item) => { S.place = { item }; UI.close(); placingBar(); },
     startMoving: () => { S.place = { id: null }; UI.close(); placingBar(); },
   };
+  I18N.page();
   UI.init(App);
+  Market.init(App);
+  Goals.init(App);
   Till.init(App);
   if (!Render.init($('world'), $('labels'))) UI.toast('This device cannot show 3D graphics (WebGL is off).', 'bad');
   renderHome();
@@ -737,7 +814,7 @@
   requestAnimationFrame(frame);
   // Handle for automated browser tests.
   window.__foil = {
-    S,
+    S, act,
     point: (kind, id) => Render.targetPoint(kind, id),
     quality: (level) => Render.quality(level),
     aim: (kind, id) => { const t = findTarget(kind, id); if (t) { Object.assign(S.cam, facing(centreOf(t))); S.turn = null; } return !!t; },

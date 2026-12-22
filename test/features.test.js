@@ -38,9 +38,9 @@ test('expand, all upgrades, and level locks', async () => {
   give({ money: 20000, xp: 0 });
   assert.match(await a.actError('expand'), /level 2/);
   assert.match(await a.actError('order', { product: 'pack_star', qty: 1 }), /level 5/);
-  give({ xp: C.xpFor(6) });
-  for (let i = 0; i < 3; i++) await a.act('expand');
-  await b.wait(() => b.shop.expansion === 3, 1000, 'expansion shared');
+  give({ xp: C.xpFor(8), money: 40000 });
+  for (let i = 0; i < C.EXPANSIONS.length - 1; i++) await a.act('expand');
+  await b.wait(() => b.shop.expansion === C.EXPANSIONS.length - 1, 1000, 'expansion shared');
   assert.match(await a.actError('expand'), /as big as/);
   for (const id of Object.keys(C.UPGRADES)) { await b.act('upgrade', { id }); await b.act('upgrade', { id }); }
   await a.wait(() => Object.values(a.shop.upgrades).every((v) => v === 2), 1000, 'upgrades shared');

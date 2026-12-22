@@ -12,22 +12,25 @@ const UI = (() => {
       if (k === 'on') for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);
       else if (k === 'class') e.className = v;
       else if (k === 'style') e.style.cssText = v;
-      else e.setAttribute(k, v === true ? '' : v);
+      else e.setAttribute(k, v === true ? '' : (k === 'placeholder' || k === 'title' || k === 'aria-label') ? I18N.t(v) : v);
     }
-    for (const kid of kids.flat(Infinity)) if (kid !== null && kid !== undefined && kid !== false) e.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    for (const kid of kids.flat(Infinity)) if (kid !== null && kid !== undefined && kid !== false) e.append(kid instanceof Node ? kid : document.createTextNode(I18N.t(String(kid))));
     return e;
   }
   const btn = (text, onClick, attrs = {}) => h('button', { type: 'button', ...attrs, on: { click: onClick } }, text);
   const meter = (value, max, color) => h('div', { class: 'meter' }, h('i', { style: `width:${Math.max(0, Math.min(100, (value / max) * 100))}%;${color ? 'background:' + color : ''}` }));
   const act = (a, args) => App.act(a, args);
-  const partner = () => S.shop && S.shop.members && S.shop.members.find((m) => m.id !== S.me.id);
+  // The co-owner you do things with: the one you chose, else whoever is here.
+  const partner = () => { const l = ((S.shop && S.shop.members) || []).filter((m) => m.id !== S.me.id); return l.find((m) => m.id === S.buddy && m.online) || l.find((m) => m.online) || l[0]; };
   const level = () => C.levelFor(S.shop.xp);
-  const cardValue = (keys) => keys.reduce((n, k) => n + C.card(k).value, 0);
+  // A key is a card ("ember-3") or, in a trade, a graded card ("#id").
+  const cardValue = (keys, slabs = {}) => keys.reduce((n, k) => n + (k[0] === '#' ? (slabs[k] ? C.slabPrice(slabs[k].card, slabs[k].grade) : 0) : C.price(k)), 0);
+  const online = () => (S.shop.members || []).filter((m) => m.id !== S.me.id && m.online);
   const sortedKeys = (cards, sort) => Object.keys(cards).sort((a, b) => {
     const x = C.card(a), y = C.card(b);
     if (sort === 'number') return x.set.localeCompare(y.set) || x.n - y.n;
-    if (sort === 'rarity') return y.rank - x.rank || y.value - x.value;
-    return y.value - x.value || x.name.localeCompare(y.name);
+    if (sort === 'rarity') return y.rank - x.rank || C.price(b) - C.price(a);
+    return C.price(b) - C.price(a) || x.name.localeCompare(y.name);
   });
 
   function stepper(value, onChange, step = 1) {
@@ -43,12 +46,19 @@ const UI = (() => {
     toast('Copied', 'good');
   }
 
+  // While a grade or a pack is being revealed, messages wait: they would give the result away.
+  const quiet = () => !!$('moment') || Opener.waiting;
+  setInterval(() => { if (later.length && !quiet()) release(); }, 300);
+  let later = [];
+  const release = () => { for (const a of later.splice(0)) toast(...a); };
   function toast(text, kind = 'info', onClick) {
+    if (kind !== 'bad' && kind !== 'now' && quiet()) { later.push([text, kind, onClick]); return; }
     const box = $('toasts');
     const t = h('div', { class: `toast ${kind}`, on: onClick ? { click: () => { t.remove(); onClick(); } } : {} }, text);
     box.append(t);
-    while (box.children.length > 3) box.firstChild.remove();
-    setTimeout(() => t.remove(), kind === 'rare' || kind === 'watch' ? 5000 : 2800);
+    // Too many at once: plain news goes first, things you can tap stay longest.
+    while (box.children.length > 3) (box.querySelector('.toast:not(.watch):not(:last-child)') || box.firstChild).remove();
+    setTimeout(() => t.remove(), kind === 'watch' ? 9000 : ['rare', 'now', 'watch', 'goal', 'win', 'friend', 'graded'].includes(kind) ? 5000 : 2800);
   }
 
   /* ---------- bottom sheet ---------- */
@@ -56,10 +66,12 @@ const UI = (() => {
   const panels = {};
   function open(name, args = {}) {
     sheet = { name, args };
+    // Live lists are only sent while somebody looks at them.
+    Market.watch(name, args);
     renderSheet(true);
     if (name === 'chat') { S.unread = 0; nav(); }
   }
-  function close() { sheet = null; $('sheet').hidden = true; $('sheet').replaceChildren(); }
+  function close() { sheet = null; Market.watch(null); $('sheet').hidden = true; $('sheet').replaceChildren(); }
   function renderSheet(fresh) {
     const el = $('sheet');
     if (!sheet || !S.shop) return;
@@ -86,7 +98,7 @@ const UI = (() => {
           if (p.level > level()) return h('div', { class: 'box dim' }, `🔒 ${p.name} · shop level ${p.level}`);
           return h('div', { class: 'box', 'data-product': id },
             h('div', { class: 'row' }, h('span', { class: 'chip', style: `background:${p.color}` }), h('b', { class: 'grow' }, p.name), h('span', { class: 'dim' }, `storage ${s.storage[id] || 0}`)),
-            h('div', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'dim grow' }, `Your price (market $${p.market})`), stepper(s.prices[id], (v) => act('price', { product: id, price: v }))),
+            h('div', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'dim grow' }, `Your price (market $${C.demand(id)})`), stepper(s.prices[id], (v) => act('price', { product: id, price: v }))),
             h('div', { class: 'row', style: 'margin-top:6px' }, btn(`Order ${p.unit} ×${p.per} · $${p.cost}`, () => act('order', { product: id, qty: 1 }), { class: 'primary grow', disabled: s.money < p.cost })));
         }),
       ];
@@ -119,7 +131,7 @@ const UI = (() => {
         h('div', { class: 'box' },
           h('div', { class: 'row' }, h('b', { class: 'grow' }, p.name), h('span', {}, `${f.count} / ${cap}`)), meter(f.count, cap, p.color),
           h('p', { class: 'dim' }, `${stored} more in storage`),
-          h('div', { class: 'row' }, h('span', { class: 'dim grow' }, `Price (market $${p.market})`), stepper(s.prices[f.product], (v) => act('price', { product: f.product, price: v })))),
+          h('div', { class: 'row' }, h('span', { class: 'dim grow' }, `Price (market $${C.demand(f.product)})`), stepper(s.prices[f.product], (v) => act('price', { product: f.product, price: v })))),
         btn(`📦 Carry ${p.name}`, () => App.hold(f.product), { class: 'good', style: 'width:100%;margin-bottom:8px', disabled: !stored || f.count >= cap }),
         btn('📤 Take everything off', () => act('clear', { fixture: id }), { class: 'small', style: 'width:100%' }),
       ];
@@ -140,17 +152,34 @@ const UI = (() => {
         friendServes && h('p', { class: 'dim' }, 'Your friend is at the register.'),
         !s.queue.length && h('p', { class: 'dim' }, s.open ? 'Nobody is waiting yet. Customers bring their items here.' : 'The shop is closed. Stock the shelves, then open up.'),
         s.queue.map((q) => h('div', { class: 'box' },
-          h('div', { class: 'row' }, h('b', { class: 'grow' }, q.name), h('b', {}, q.wish ? `offers $${q.wish.offer}` : `$${q.total}`)),
+          h('div', { class: 'row' }, h('b', { class: 'grow', title: C.PEOPLE[q.kind].does }, `${C.PEOPLE[q.kind].icon} ${q.name}`, C.PEOPLE[q.kind].icon ? h('span', { class: 'dim' }, ' · ', C.PEOPLE[q.kind].name) : null), h('b', {}, q.wish ? `offers $${q.wish.offer}` : `$${q.total}`)),
           q.wish ? h('div', { class: 'row' }, h('span', { class: 'grow dim' }, `Wants a ${wishText(q.wish)} card`), btn('Offer a card', () => open('pick', { purpose: 'wish', customer: q.id, back: ['counter'] }), { class: 'small good' }))
             : h('div', { class: 'dim' }, q.items.map((i) => `${i.qty}× ${i.label}`).join(', ')),
+          q.haggle && h('div', { class: 'dim' }, `Offers $${q.haggle.offer} instead of $${q.haggle.full}`),
           meter(q.left, q.max, q.left / q.max < 0.3 ? 'var(--red)' : null))),
       ];
     },
   };
 
   panels.pick = {
-    deps: ['me', 'queue'], title: (a) => (a.purpose === 'wish' ? 'Sell which card?' : 'Display which card?'),
+    deps: ['me', 'queue', 'market'], title: (a) => ({ wish: 'Sell which card?', display: 'Display which card?', grade: 'Grade which card?', auction: 'Auction which card?', give: 'Offer which cards?' }[a.purpose]),
     body: (a) => {
+      if (a.purpose !== 'wish') {
+        // Loose cards, and graded ones where they make sense.
+        const left = { ...S.me.cards }, taken = new Set();
+        for (const x of (a.draft && a.draft.give) || []) if (x.slab) taken.add(x.slab); else left[x.card]--;
+        const choose = (ref) => {
+          if (a.purpose === 'grade') return open('grade', { key: ref.card, back: ['pick', a] });
+          if (a.purpose === 'auction') return open('sell', { ref, back: ['pick', a] });
+          if (a.purpose === 'give') { if (a.draft.give.length < 6) a.draft.give.push(ref); return open('newoffer', a.draft); }
+          return ref.slab ? open('slab', { id: ref.slab, at: a.at, back: ['pick', a] }) : open('card', { key: ref.card, at: a.at, back: ['pick', a] });
+        };
+        const slabs = a.purpose === 'grade' ? [] : S.me.slabs.filter((x) => !taken.has(x.id)).sort((x, y) => C.slabPrice(y.card, y.grade) - C.slabPrice(x.card, x.grade));
+        const loose = sortedKeys(left).filter((k) => left[k] > 0);
+        if (!slabs.length && !loose.length) return h('p', { class: 'dim' }, 'You have no matching card. Open some packs!');
+        return [slabs.length > 0 && h('div', { class: 'grid slabs' }, slabs.map((x) => CardArt.slab(x, { onClick: () => choose({ slab: x.id }) }))), slabs.length > 0 && h('h3', {}, 'Cards'),
+          h('div', { class: 'grid' }, loose.map((key) => CardArt.el(key, { count: left[key], tag: S.me.favs[key] ? '♥' : '', onClick: () => choose({ card: key }) })))];
+      }
       let keys = sortedKeys(S.me.cards);
       const wish = a.purpose === 'wish' && (S.shop.queue.find((q) => q.id === a.customer) || {}).wish;
       if (a.purpose === 'wish') { if (!wish) return null; keys = keys.filter((k) => matches(k, wish)); }
@@ -158,33 +187,51 @@ const UI = (() => {
       return h('div', { class: 'grid' }, keys.map((key) => CardArt.el(key, {
         count: S.me.cards[key], tag: S.me.favs[key] ? '♥' : '',
         onClick: async () => {
-          if (a.purpose === 'wish') { if (await act('fulfill', { customer: a.customer, card: key })) open('counter'); }
-          else open('card', { key, back: ['pick', a] });
+          if (await act('fulfill', { customer: a.customer, card: key })) open('counter');
         },
       })));
     },
   };
 
   panels.display = {
-    deps: ['display', 'upgrades', 'money'], title: () => 'Display case',
-    body: () => {
-      const s = S.shop, visitor = S.role === 'visitor';
+    deps: ['display', 'upgrades', 'money', 'fixtures', 'market'], title: (a) => (a.at ? 'Glass cabinet' : S.role === 'visitor' && !a.only ? 'Cards for sale' : 'Display case'),
+    body: (a) => {
+      const s = S.shop, visitor = S.role === 'visitor', at = a.at || null;
+      if (at && !s.fixtures.some((f) => f.id === at)) return null;
+      const list = visitor && !at ? s.display : s.display.filter((d) => (d.at || null) === at), max = at ? C.DECOR.vitrine.cards : C.DISPLAY_SLOTS[s.upgrades.display];
+      const cabinets = s.fixtures.filter((f) => f.kind === 'vitrine');
       return [
-        h('p', { class: 'dim' }, visitor ? 'Singles for sale. You pay with your own shop’s money.' : `${s.display.length} of ${C.DISPLAY_SLOTS[s.upgrades.display]} slots used. Customers buy singles from here.`),
-        !visitor && btn('＋ Add a card from my binder', () => open('pick', { purpose: 'display', back: ['display'] }), { class: 'primary', style: 'width:100%;margin-bottom:10px' }),
-        h('div', { class: 'grid' }, s.display.map((d) => h('div', {}, CardArt.el(d.card),
-          visitor ? btn(`Buy $${d.price}`, () => act('buyCard', { id: d.id }), { class: 'small good', style: 'width:100%' })
-            : btn(`$${d.price} · take back`, () => act('unlist', { id: d.id }), { class: 'small', style: 'width:100%' })))),
-        visitor && !s.display.length && h('p', { class: 'dim' }, 'Nothing is for sale right now.'),
+        h('p', { class: 'dim' }, visitor ? 'Singles for sale. You pay with your own shop’s money.' : `${list.length} of ${max} slots used. Customers buy singles from here.`),
+        !visitor && cabinets.length > 0 && h('div', { class: 'row wrap', style: 'margin-bottom:8px' }, places().map((p) => btn(p.name, () => open('display', p.at ? { at: p.at } : {}), { class: 'small' + (p.at === at ? ' on' : '') }))),
+        !visitor && btn('＋ Add a card from my binder', () => open('pick', { purpose: 'display', at, back: ['display', a] }), { class: 'primary', style: 'width:100%;margin-bottom:10px', disabled: list.length >= max }),
+        h('div', { class: 'grid' + (list.some((d) => d.grade) ? ' slabs' : '') }, list.map((d) => {
+          const now = C.slabPrice(d.card, d.grade);
+          return h('div', {}, CardArt.item({ ...d, id: d.slab }),
+            visitor ? btn(`Buy $${d.price}`, () => act('buyCard', { id: d.id }), { class: 'small good', style: 'width:100%' })
+              : [h('div', { class: 'reprice' }, btn('−', () => act('reprice', { id: d.id, price: Math.max(1, d.price - Math.max(1, Math.round(now / 12))) }), { class: 'small', 'aria-label': 'lower' }), h('b', { class: d.price > now * 1.25 ? 'down' : '' }, `$${d.price}`), btn('+', () => act('reprice', { id: d.id, price: d.price + Math.max(1, Math.round(now / 12)) }), { class: 'small', 'aria-label': 'raise' })),
+                btn('take back', () => act('unlist', { id: d.id }), { class: 'small ghost', style: 'width:100%' })]);
+        })),
+        visitor && !list.length && h('p', { class: 'dim' }, 'Nothing is for sale right now.'),
       ];
     },
   };
 
+  // Everything a player has, graded cards included, as one list of card keys.
+  const allCards = (p) => ({ ...p.cards, ...Object.fromEntries((p.slabs || []).map((x) => [x.card, 1])) });
   const owned = (cards, set) => new Set(Object.keys(cards).filter((k) => C.card(k).set === set).map((k) => C.card(k).n)).size;
   const binderView = { set: 'all', sort: 'value', missing: false };
+  const tabs = (list, now, go) => h('div', { class: 'tabs' }, list.map(([id, label, badge]) => btn([label, badge ? h('span', { class: 'badge' }, badge) : null], () => go(id), { class: 'small' + (now === id ? ' on' : ''), 'data-tab': id })));
   panels.binder = {
-    deps: ['me'], title: () => 'My binder',
-    body: () => {
+    deps: ['me', 'market'], title: () => 'My binder',
+    body: (a) => {
+      const bar = tabs([['cards', '🃏 Cards'], ['album', '📒 Album', albumReady()], ['slabs', `💎 Graded (${S.me.slabs.length})`]], a.tab || 'cards', (tab) => open('binder', { ...a, tab }));
+      if (a.tab === 'album') return [bar, Goals.album()];
+      if (a.tab === 'slabs') return [bar, Market.slabs()];
+      return [bar, binderCards()];
+    },
+  };
+  const albumReady = () => Object.keys(C.SETS).filter((id) => { const r = C.SET_REWARDS[S.me.goals.sets[id] || 0]; return r && owned(allCards(S.me), id) >= r.need; }).length;
+  function binderCards() {
       const v = binderView, cards = S.me.cards, total = Object.values(cards).reduce((a, b) => a + b, 0);
       const set = (k, val) => () => { v[k] = val; renderSheet(true); };
       let grid;
@@ -199,30 +246,46 @@ const UI = (() => {
           .map((key) => CardArt.el(key, { count: cards[key], tag: S.me.favs[key] ? '♥' : '', onClick: () => open('card', { key, back: ['binder'] }) }));
       }
       return [
-        h('p', { class: 'dim' }, `${total} cards · worth $${Object.entries(cards).reduce((n, [k, c]) => n + C.card(k).value * c, 0)}`),
-        h('div', { class: 'row wrap' }, btn('All', set('set', 'all'), { class: 'small' + (v.set === 'all' ? ' on' : '') }), Object.entries(C.SETS).map(([id, s]) => btn(`${s.name} ${owned(cards, id)}/${s.cards.length}`, set('set', id), { class: 'small' + (v.set === id ? ' on' : '') }))),
+        h('p', { class: 'dim' }, `${total} cards · worth $${Object.entries(cards).reduce((n, [k, c]) => n + C.price(k) * c, 0)}`),
+        h('div', { class: 'row wrap' }, btn('All', set('set', 'all'), { class: 'small' + (v.set === 'all' ? ' on' : '') }), Object.entries(C.SETS).map(([id, s]) => btn(`${s.name} ${owned(allCards(S.me), id)}/${s.cards.length}`, set('set', id), { class: 'small' + (v.set === id ? ' on' : '') }))),
         h('div', { class: 'row wrap', style: 'margin:8px 0' }, ['value', 'rarity', 'number'].map((s) => btn('Sort: ' + s, set('sort', s), { class: 'small ghost' + (v.sort === s ? ' on' : '') })),
           v.set !== 'all' && btn(v.missing ? 'Hide missing' : 'Show missing', set('missing', !v.missing), { class: 'small ghost' }),
           btn('Sell spares', () => act('sellSpares'), { class: 'small' })),
         h('div', { class: 'grid' }, grid),
       ];
-    },
-  };
+  }
 
+  // Where a card for sale can go: the case at the counter or a glass cabinet with room.
+  const places = () => {
+    const s = S.shop, n = (at) => s.display.filter((d) => (d.at || null) === at).length;
+    return [{ at: null, name: 'Display case', left: C.DISPLAY_SLOTS[s.upgrades.display] - n(null) }, ...s.fixtures.filter((f) => f.kind === 'vitrine').map((f, i) => ({ at: f.id, name: `Glass cabinet ${i + 1}`, left: C.DECOR.vitrine.cards - n(f.id) }))];
+  };
+  function sellBox(a, ref, value) {
+    const list = places(), at = list.find((p) => p.at === (a.at || null) && p.left > 0) || list.find((p) => p.left > 0);
+    a.price = a.price || value;
+    return [
+      h('div', { class: 'box' }, h('div', { class: 'row' }, h('span', { class: 'grow' }, 'Display case price'), stepper(a.price, (v) => { a.price = v; renderSheet(true); }, Math.max(1, Math.round(value / 10)))),
+        list.length > 1 && h('div', { class: 'row wrap', style: 'margin-top:8px' }, list.map((p) => btn(`${p.name} (${p.left})`, () => { a.at = p.at; renderSheet(true); }, { class: 'small' + (at === p ? ' on' : ''), disabled: p.left <= 0 })))),
+      btn('Put in display case', async () => { if (await act('list', { ...ref, price: a.price, ...(at && at.at ? { at: at.at } : {}) })) open('display', at && at.at ? { at: at.at } : {}); }, { class: 'primary', style: 'width:100%;margin-bottom:8px', disabled: !at }),
+    ];
+  }
   panels.card = {
-    deps: ['me', 'display'], title: (a) => C.card(a.key).name,
+    deps: ['me', 'display', 'market'], title: (a) => C.card(a.key).name,
     body: (a) => {
       const n = S.me.cards[a.key] || 0, c = C.card(a.key);
       if (!n) return null;
-      a.price = a.price || c.value;
+      const value = C.price(a.key), guest = S.role === 'visitor';
       const el = CardArt.el(a.key, { cls: 'big' });
       return [
         el,
-        h('p', { style: 'text-align:center' }, `${c.rarityName}${c.foil ? ' foil' : ''} · ${C.ELEMENTS[c.element].name} · ${c.setName} #${c.n}`, h('br'), `Power ${c.power} · market $${c.value} · you own ${n}`),
-        h('div', { class: 'box row' }, h('span', { class: 'grow' }, 'Display case price'), stepper(a.price, (v) => { a.price = v; renderSheet(true); }, Math.max(1, Math.round(c.value / 10)))),
-        btn('Put in display case', async () => { if (await act('list', { card: a.key, price: a.price })) open('display'); }, { class: 'primary', style: 'width:100%;margin-bottom:8px' }),
+        h('p', { style: 'text-align:center' }, `${c.rarityName}${c.foil ? ' foil' : ''} · ${C.ELEMENTS[c.element].name} · ${c.setName} #${c.n}`, h('br'), `Power ${c.power} · market $${value} · you own ${n}`),
+        !guest && sellBox(a, { card: a.key }, value),
+        Market.chart(a.key),
+        h('div', { class: 'row wrap', style: 'margin-bottom:8px' },
+          btn('🔬 Get it graded', () => open('grade', { key: a.key, back: ['card', a] }), { class: 'small grow', id: 'to-grade' }),
+          btn('🔨 Auction it', () => open('sell', { ref: { card: a.key }, back: ['card', a] }), { class: 'small grow', id: 'to-auction' })),
         h('div', { class: 'row wrap' },
-          btn(`Sell 1 to wholesaler · $${Math.max(1, Math.floor(c.value * 0.4))}`, () => act('quicksell', { card: a.key, n: 1 }), { class: 'small grow' }),
+          !guest && btn(`Sell 1 to wholesaler · $${Math.max(1, Math.floor(value * 0.4))}`, () => act('quicksell', { card: a.key, n: 1 }), { class: 'small grow' }),
           btn(S.me.favs[a.key] ? '♥ Favourite' : '♡ Favourite', () => act('fav', { card: a.key }), { class: 'small' })),
       ];
     },
@@ -239,7 +302,7 @@ const UI = (() => {
           h('div', { class: 'row', style: 'margin-top:8px' }, [1, 3, 5].map((n) => btn(`Open ${n}`, () => App.openPacks(id, n), { class: (n === 1 ? 'primary' : '') + ' grow', disabled: stock < n }))));
       }),
       h('div', { class: 'row' }, btn('👯 Open together', () => open('setup', { type: 'party', back: ['packs'] }), { class: 'grow' }), btn('🔥 Pull-off', () => open('setup', { type: 'pulloff', back: ['packs'] }), { class: 'grow' }), btn('Order packs', () => open('stock'), { class: 'small' })),
-      h('p', { class: 'dim' }, 'Each pack: 3 commons, 1 uncommon and 1 card that is Rare (80%), Holo (17%) or Legendary (3%). Any card has a 4% chance to be foil.'),
+      h('p', { class: 'dim' }, 'Each pack: 3 commons, 1 uncommon and 1 card that is Rare (79%), Holo (16.5%), Legendary (3%), Full Art (1.2%) or Secret (0.3%). Any card has a 4% chance to be foil. 1 in 250 packs is a God Pack with five hits. The glow of a sealed pack is a hint.'),
     ],
   };
 
@@ -255,23 +318,26 @@ const UI = (() => {
         h('h3', {}, 'Packs each'),
         h('div', { class: 'row' }, [1, 2, 3, 5].map((n) => btn(String(n), choose('packs', n), { class: 'grow' + (setup.packs === n ? ' on' : '') }))),
         h('p', { class: 'dim' }, `Uses ${setup.packs * 2} packs from storage (you have ${stock}).`),
-        btn(friend && friend.online ? `Invite ${friend.name}` : 'Your friend needs to be in the shop', async () => { if (await act('invite', { type: a.type, set: setup.set, packs: setup.packs })) close(); }, { class: 'primary', style: 'width:100%', disabled: !(friend && friend.online) || stock < setup.packs * 2 }),
+        btn(friend && friend.online ? `Invite ${friend.name}` : 'Your friend needs to be in the shop', async () => { if (await act('invite', { type: a.type, set: setup.set, packs: setup.packs, to: friend.id })) close(); }, { class: 'primary', style: 'width:100%', disabled: !(friend && friend.online) || stock < setup.packs * 2 }),
       ];
     },
   };
 
   panels.together = {
-    deps: ['members', 'challenges', 'trophies', 'visitCode'], title: () => 'Together',
+    deps: ['members', 'challenges', 'trophies', 'visitCode', 'peers'], title: () => 'Together',
     body: () => {
       const friend = partner(), on = !!(friend && friend.online);
       const input = h('input', { placeholder: 'Visit code (V…)', maxlength: 6, autocapitalize: 'characters', autocomplete: 'off', 'aria-label': 'Visit code' });
       return [
         h('div', { class: 'box row' }, h('span', { class: 'dot' + (on ? ' on' : '') }), h('b', { class: 'grow' }, friend ? `${friend.name} is ${on ? 'here' : 'away'}` : 'No co-owner yet'), !friend && btn('Invite', () => open('invite'), { class: 'small primary' })),
+        online().length > 1 && h('div', { class: 'row wrap', style: 'margin-bottom:8px' }, h('span', { class: 'dim' }, 'With:'), online().map((m) => btn(m.name, () => { S.buddy = m.id; renderSheet(true); }, { class: 'small' + (friend.id === m.id ? ' on' : '') }))),
+        Goals.guests(),
+        btn('👥 Friends & other shops', () => open('friends', { back: ['together'] }), { style: 'width:100%;margin-bottom:8px', id: 'to-friends' }),
         h('div', { class: 'row wrap' },
           btn('🎁 Open packs together', () => open('setup', { type: 'party', back: ['together'] }), { class: 'grow', disabled: !on }),
           btn('🔥 Rare Pull-off', () => open('setup', { type: 'pulloff', back: ['together'] }), { class: 'grow', disabled: !on }),
-          btn('🔁 Trade cards', async () => { if (await act('invite', { type: 'trade' })) close(); }, { class: 'grow', disabled: !on }),
-          btn('🏆 Card tournament', async () => { if (await act('invite', { type: 'tourney' })) close(); }, { class: 'grow', disabled: !on }),
+          btn('🔁 Trade cards', async () => { if (await act('invite', { type: 'trade', to: friend.id })) close(); }, { class: 'grow', disabled: !on }),
+          btn('🏆 Card tournament', async () => { if (await act('invite', { type: 'tourney', to: friend.id })) close(); }, { class: 'grow', disabled: !on }),
           btn('📊 Compare collections', () => open('compare', { back: ['together'] }), { class: 'grow', disabled: !friend })),
         h('h3', {}, 'Shared challenges'),
         S.shop.challenges.map((c) => h('div', { class: 'box' }, h('div', { class: 'row' }, h('span', { class: 'grow' }, c.text), h('b', {}, `$${c.money}`)), meter(c.progress, c.goal), h('span', { class: 'dim' }, `${c.progress} / ${c.goal}`))),
@@ -291,7 +357,7 @@ const UI = (() => {
       // As a visitor you compare with the shop's owners, whose binders are private: only what they display.
       const other = S.role === 'visitor' ? { name: S.shop.name + ' (on display)', cards: Object.fromEntries(S.shop.display.map((d) => [d.card, 1])) } : partner();
       if (!other || !other.cards || !members) return h('p', { class: 'dim' }, 'Nobody to compare with yet.');
-      const value = (cards) => Object.entries(cards).reduce((n, [k, c]) => n + C.card(k).value * c, 0);
+      const value = (cards) => Object.entries(cards).reduce((n, [k, c]) => n + C.price(k) * c, 0);
       const rows = [['Cards', (c) => Object.values(c).reduce((a, b) => a + b, 0)], ['Different cards', (c) => Object.keys(c).length], ['Value', (c) => '$' + value(c)],
         ...Object.entries(C.SETS).map(([id, s]) => [s.name, (c) => `${owned(c, id)}/${s.cards.length}`])];
       const onlyMine = sortedKeys(S.me.cards).filter((k) => !other.cards[k]), onlyTheirs = sortedKeys(other.cards).filter((k) => !S.me.cards[k]);
@@ -305,15 +371,18 @@ const UI = (() => {
   };
 
   panels.build = {
-    deps: ['money', 'upgrades', 'employees', 'expansion', 'xp', 'fixtures'], title: () => 'Build & staff',
+    deps: ['money', 'upgrades', 'employees', 'expansion', 'xp', 'fixtures', 'style'], title: () => 'Build & staff',
     body: () => {
-      const s = S.shop, next = C.EXPANSIONS[s.expansion + 1], shelves = s.fixtures.filter((f) => f.type === 'shelf').length, max = C.EXPANSIONS[s.expansion].shelves;
+      const s = S.shop, next = C.EXPANSIONS[s.expansion + 1], shelves = s.fixtures.filter((f) => f.type === 'shelf').length, max = C.EXPANSIONS[s.expansion].shelves, cabs = s.fixtures.filter((f) => f.kind === 'vitrine').length;
       return [
         h('h3', { style: 'margin-top:0' }, 'Decorate & furnish'),
         h('div', { class: 'row wrap' },
           btn(`🗄️ Shelf $${C.SHELF_COST} (${shelves}/${max})`, () => App.startPlacing('shelf'), { class: 'small', disabled: s.money < C.SHELF_COST || shelves >= max }),
-          Object.entries(C.DECOR).map(([id, d]) => btn(`${d.icon} ${d.name} $${d.cost}`, () => App.startPlacing(id), { class: 'small', disabled: s.money < d.cost }))),
+          btn(`${C.DECOR.vitrine.icon} ${C.DECOR.vitrine.name} $${C.DECOR.vitrine.cost} (${cabs}/${C.VITRINES[s.expansion]})`, () => App.startPlacing('vitrine'), { class: 'small', disabled: s.money < C.DECOR.vitrine.cost || cabs >= C.VITRINES[s.expansion] }),
+          Object.entries(C.DECOR).filter(([id]) => id !== 'vitrine').map(([id, d]) => btn(`${d.icon} ${d.name} $${d.cost}`, () => App.startPlacing(id), { class: 'small', disabled: s.money < d.cost }))),
         btn('✋ Move or sell furniture', () => App.startMoving(), { style: 'width:100%;margin-top:8px' }),
+        h('h3', {}, 'Floor & walls'),
+        ['floor', 'wall'].map((part) => h('div', { class: 'row wrap', style: 'margin-bottom:6px' }, Object.entries(C.STYLES[part]).map(([id, it]) => btn([h('span', { class: 'chip', style: `background:${it.color}` }), ` ${it.name}${s.style.owned.includes(id) ? '' : ` $${it.cost}`}`], () => act('style', { part, id }), { class: 'small' + (s.style[part] === id ? ' on' : ''), 'data-style': id, disabled: !s.style.owned.includes(id) && s.money < it.cost })))),
         h('h3', {}, 'Expand the building'),
         next ? btn(`🏗️ Expand to ${next.size[0]}×${next.size[1]} · $${next.cost}${level() < next.level ? ` (level ${next.level})` : ''}`, () => act('expand'), { class: 'primary', style: 'width:100%', disabled: s.money < next.cost || level() < next.level }) : h('p', { class: 'dim' }, 'Fully expanded.'),
         h('h3', {}, 'Upgrade equipment'),
@@ -329,7 +398,7 @@ const UI = (() => {
   };
 
   panels.invite = {
-    deps: ['inviteCode', 'members', 'name', 'visitCode'], title: () => 'Invite & settings',
+    deps: ['inviteCode', 'members', 'name', 'visitCode', 'seats', 'listed'], title: () => 'Invite & settings',
     body: () => {
       const s = S.shop, link = `${location.origin}/?join=${s.inviteCode}`, friend = partner();
       const name = h('input', { value: s.name, maxlength: 24, 'aria-label': 'Shop name' });
@@ -338,15 +407,19 @@ const UI = (() => {
         h('div', { class: 'box' }, h('p', { class: 'dim', style: 'text-align:center' }, 'Invitation code'), h('div', { class: 'code', id: 'invite-code' }, s.inviteCode),
           h('input', { readonly: true, value: link, id: 'invite-link', 'aria-label': 'Invitation link', on: { focus: (e) => e.target.select() } }),
           h('div', { class: 'row', style: 'margin-top:8px' }, btn('Copy link', () => copy(link), { class: 'primary grow' }), navigator.share && btn('Share…', () => navigator.share({ title: 'Join my card shop', text: `Join my card shop! Code ${s.inviteCode}`, url: link }).catch(() => {}), { class: 'grow' })),
-          friend && h('p', { class: 'dim' }, `${friend.name} co-owns this shop. The shop is full.`)),
-        h('div', { class: 'box' }, h('b', {}, `Visit code: ${s.visitCode}`), h('p', { class: 'dim' }, 'For others who only want to look around.'), btn('Copy visit link', () => copy(`${location.origin}/?visit=${s.visitCode}`), { class: 'small' })),
+          friend && h('p', { class: 'dim' }, s.members.length >= s.seats ? `${s.members.filter((m) => m.id !== S.me.id).map((m) => m.name).join(', ')}: co-owner. The shop is full.` : `${s.members.length} of ${s.seats} owners`),
+          s.owner === S.me.id && h('div', { class: 'row wrap', style: 'margin-top:8px' }, h('span', { class: 'dim grow' }, 'How many of you may own this shop?'), [2, 3, 4].map((n) => btn(String(n), () => act('seats', { n }), { class: 'small' + (s.seats === n ? ' on' : ''), disabled: n < s.members.length, 'data-seats': n })))),
+        btn('👥 Friends & other shops', () => open('friends', { back: ['invite'] }), { style: 'width:100%;margin-bottom:8px' }),
+        h('div', { class: 'box' }, h('b', {}, `Visit code: ${s.visitCode}`), h('p', { class: 'dim' }, 'For others who only want to look around.'), btn('Copy visit link', () => copy(`${location.origin}/?visit=${s.visitCode}`), { class: 'small' }), ' ',
+          btn(s.listed ? '🌍 Everyone can visit: on' : '🌍 Everyone can visit: off', () => act('listShop', { on: !s.listed }), { class: 'small' + (s.listed ? ' on' : ''), id: 'listed' })),
         h('div', { class: 'box' }, h('b', {}, 'Play on another phone or PC'), h('p', { class: 'dim' }, 'Your player link brings your binder and shop with you. Keep it private: anyone with it can play as you.'), btn('Copy my player link', () => copy(`${location.origin}/#key=${S.token}`), { class: 'small' })),
         h('div', { class: 'row' }, name, btn('Rename', () => { name.blur(); act('rename', { name: name.value }); })),
         h('div', { class: 'row wrap', style: 'margin-top:10px' },
           btn(Sound.muted ? '🔇 Sound off' : '🔊 Sound on', () => { Sound.toggle(); renderSheet(true); }, { class: 'small', id: 'sound' }),
           btn(Music.on && !Sound.muted ? '🎵 Music on' : '🎵 Music off', () => { if (Sound.muted) { Sound.toggle(); if (!Music.on) Music.toggle(); } else Music.toggle(); renderSheet(true); }, { class: 'small', id: 'music' }),
-          btn('New invite code', () => { if (confirm('The old code and link stop working. Continue?')) act('newCode'); }, { class: 'small' }),
-          friend && s.owner === S.me.id && btn(`Remove ${friend.name}`, () => { if (confirm(`Remove ${friend.name} from this shop?`)) act('removePartner'); }, { class: 'small bad' }),
+          btn(I18N.lang === 'de' ? '🌐 English' : '🌐 Deutsch', () => I18N.set(I18N.lang === 'de' ? 'en' : 'de'), { class: 'small', id: 'language' }),
+          btn('New invite code', () => { if (confirm(I18N.t('The old code and link stop working. Continue?'))) act('newCode'); }, { class: 'small' }),
+          s.owner === S.me.id && s.members.filter((m) => m.id !== S.me.id).map((m) => btn(`Remove ${m.name}`, () => { if (confirm(I18N.t(`Remove ${m.name} from this shop?`))) act('removePartner', { id: m.id }); }, { class: 'small bad' })),
           btn('Main menu', () => App.leave(), { class: 'small ghost' })),
       ];
     },
@@ -357,7 +430,7 @@ const UI = (() => {
     body: () => [h('p', {}, `💰 $${S.shop.money} shared · day ${S.shop.day}`), S.shop.log.map((l) => h('div', { class: 'dim', style: 'padding:3px 0' }, `${new Date(l.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}  ${l.text}`))],
   };
 
-  const chatLine = (m) => h('div', {}, h('b', {}, m.name + ': '), m.text);
+  const chatLine = (m) => h('div', {}, h('b', {}, document.createTextNode(m.name + ': ')), document.createTextNode(m.text));
   panels.chat = {
     deps: [], title: () => 'Chat',
     body: () => {
@@ -385,13 +458,15 @@ const UI = (() => {
       el.replaceChildren(h('span', { class: 'pill' }, `👀 Visiting ${s.name}`), btn(`❤️ ${s.likes}`, () => act('like'), { class: 'pill' }), btn('Leave', () => App.leave(), { class: 'pill' }));
       return;
     }
-    el.replaceChildren(
+    el.replaceChildren(...[
       btn(`💰 $${s.money}`, () => open('log'), { class: 'pill', id: 'money' }),
       h('button', { class: 'pill', type: 'button', on: { click: () => open('together') } }, `⭐ ${lv}`, h('span', { class: 'bar' }, h('i', { style: `width:${((s.xp - C.xpFor(lv)) / (C.xpFor(lv + 1) - C.xpFor(lv))) * 100}%` }))),
+      s.hype > 0 && h('span', { class: 'pill hype' }, '🎥 Rush!'),
       btn(s.open ? '🟢 Open' : '🔴 Closed', () => act('setOpen', { open: !s.open }), { class: 'pill', id: 'opensign' }),
       h('button', { class: 'pill', type: 'button', id: 'friend', on: { click: () => open('invite') } }, friend ? [h('span', { class: 'dot' + (friend.online ? ' on' : '') }), friend.name] : '➕ Invite'),
-      btn('☰', () => open('invite'), { class: 'pill', 'aria-label': 'Menu' }));
+      btn('☰', () => open('invite'), { class: 'pill', 'aria-label': 'Menu' })].filter(Boolean));
   }
+  const marketBadge = () => S.me.grading.filter((g) => g.readyAt <= S.now()).length;
   function nav() {
     const el = $('nav');
     if (!S.shop) { el.hidden = true; return; }
@@ -399,8 +474,8 @@ const UI = (() => {
     const item = (icon, label, fn, badge) => h('button', { type: 'button', 'data-nav': label, on: { click: fn } }, h('b', {}, icon), label === 'Stock' ? 'Order' : label, badge ? h('span', { class: 'badge' }, badge) : null);
     const toggle = (name) => () => (sheet && sheet.name === name ? close() : open(name));
     el.replaceChildren(...(S.role === 'visitor'
-      ? [item('🃏', 'Cards', toggle('display')), item('📊', 'Compare', toggle('compare')), item('💬', 'Chat', toggle('chat'), S.unread), item('🚪', 'Leave', () => App.leave())]
-      : [item('📱', 'Stock', toggle('stock'), (S.shop.deliveries || []).filter((d) => d.arrived).length), item('📒', 'Binder', toggle('binder')), item('🎁', 'Packs', toggle('packs')), item('🤝', 'Together', toggle('together')), item('🔨', 'Build', toggle('build')), item('💬', 'Chat', toggle('chat'), S.unread)]));
+      ? [item('🃏', 'Cards', toggle('display')), item('📊', 'Compare', toggle('compare')), item('📈', 'Market', toggle('market'), marketBadge()), item('🤝', 'People', toggle('friends'), S.me.requests), item('💬', 'Chat', toggle('chat'), S.unread), item('🚪', 'Leave', () => App.leave())]
+      : [item('📱', 'Stock', toggle('stock'), (S.shop.deliveries || []).filter((d) => d.arrived).length), item('📒', 'Binder', toggle('binder')), item('🎁', 'Packs', toggle('packs')), item('📈', 'Market', toggle('market'), marketBadge()), item('🎯', 'Goals', toggle('goals'), Goals.ready()), item('🤝', 'Together', toggle('together'), S.me.requests), item('🔨', 'Build', toggle('build')), item('💬', 'Chat', toggle('chat'), S.unread)]));
   }
 
   /* ---------- pack reveal, trade and tournament screens ---------- */
@@ -442,27 +517,34 @@ const UI = (() => {
   function announce(r) {
     const rows = r.owners.map((id) => r.rows[id]), n = rows.reduce((a, x) => a + x.length, 0);
     if (heard.id !== r.id) heard = { id: r.id, n: 0 };
-    if (n > heard.n) Sound.reveal(Math.max(...rows.map((x) => (x.length ? C.card(x[x.length - 1]).rank : 0))));
+    if (n > heard.n) {
+      Sound.reveal(Math.max(...rows.map((x) => (x.length ? C.card(x[x.length - 1]).rank : 0))));
+      setTimeout(() => { for (const el of document.querySelectorAll('#overlay [data-owner] .big > .tcg')) { const c = C.card(el.dataset.card); if (c.rank >= 3 || c.foil) FX.hit(el, c); } }, 60);
+    }
     heard.n = n;
   }
 
   let tradeFilter = 'value';
   function tradeScreen(a) {
     const me = S.me.id, other = a.ids.find((id) => id !== me), mine = a.offers[me], theirs = a.offers[other];
-    const left = { ...S.me.cards };
-    for (const k of mine) left[k]--;
-    const offer = (keys) => act('tradeOffer', { cards: keys });
+    const left = { ...S.me.cards }, slabs = a.slabs || {}, cash = a.money || {};
+    for (const k of mine) if (k[0] !== '#') left[k]--;
+    const offer = (keys, money = cash[me] || 0) => act('tradeOffer', { cards: keys, ...(money ? { money } : {}) });
+    const show = (k, opts) => (k[0] === '#' ? (slabs[k] ? CardArt.slab(slabs[k], opts) : null) : CardArt.el(k, opts));
+    const step = (cash[me] || 0) >= 200 ? 50 : 10;
+    const worth = (keys, id) => cardValue(keys, slabs) + (cash[id] || 0);
     const both = a.ready[me] && a.ready[other];
     return [
       h('h2', {}, `🔁 Trading with ${a.names[other]}`),
       h('div', { class: 'versus' },
-        h('div', { class: 'box', id: 'my-offer' }, h('b', {}, `You give · $${cardValue(mine)}`), h('div', { class: 'grid tight' }, mine.map((k, i) => CardArt.el(k, { onClick: () => offer(mine.filter((_, j) => j !== i)) }))), h('div', { class: 'dim' }, a.ready[me] ? '✅ Ready' : 'Tap your cards below')),
-        h('div', { class: 'box', id: 'their-offer' }, h('b', {}, `${a.names[other]} gives · $${cardValue(theirs)}`), h('div', { class: 'grid tight' }, theirs.map((k) => CardArt.el(k))), h('div', { class: 'dim' }, a.ready[other] ? '✅ Ready' : 'Choosing…'))),
-      mine.some((k) => C.card(k).rank >= 3) && h('p', { style: 'text-align:center;color:var(--amber)' }, '⚠ Your offer includes a Holo or Legendary card.'),
+        h('div', { class: 'box', id: 'my-offer' }, h('b', {}, `You give · $${worth(mine, me)}`), a.cash && h('div', { class: 'row', style: 'justify-content:center' }, btn('−', () => offer(mine, Math.max(0, (cash[me] || 0) - step)), { class: 'small', disabled: !cash[me] }), h('b', { id: 'my-cash' }, `💵 $${cash[me] || 0}`), btn('+', () => offer(mine, (cash[me] || 0) + step), { class: 'small', id: 'cash-up' })), h('div', { class: 'grid tight' }, mine.map((k, i) => show(k, { onClick: () => offer(mine.filter((_, j) => j !== i)) }))), h('div', { class: 'dim' }, a.ready[me] ? '✅ Ready' : 'Tap your cards below')),
+        h('div', { class: 'box', id: 'their-offer' }, h('b', {}, `${a.names[other]} gives · $${worth(theirs, other)}`), cash[other] > 0 && h('b', {}, `💵 $${cash[other]}`), h('div', { class: 'grid tight' }, theirs.map((k) => show(k, {}))), h('div', { class: 'dim' }, a.ready[other] ? '✅ Ready' : 'Choosing…'))),
+      mine.some((k) => k[0] === '#' || C.card(k).rank >= 3) && h('p', { style: 'text-align:center;color:var(--amber)' }, '⚠ Your offer includes a Holo or better card.'),
       h('div', { class: 'row', style: 'justify-content:center;flex-wrap:wrap' },
         btn(a.ready[me] ? 'Not ready' : 'Ready', () => act('tradeReady', { ready: !a.ready[me] }), { class: a.ready[me] ? '' : 'primary', id: 'trade-ready', disabled: !mine.length && !theirs.length }),
         btn(a.confirm[me] ? `Waiting for ${a.names[other]}…` : 'Confirm trade', () => act('tradeConfirm'), { class: 'good', id: 'trade-confirm', disabled: !both || a.confirm[me] }),
         btn('Cancel', () => act('cancel'), { class: 'ghost' })),
+      S.me.slabs.length > 0 && [h('h3', {}, 'Your graded cards'), h('div', { class: 'grid slabs', id: 'trade-slabs' }, S.me.slabs.filter((x) => !mine.includes('#' + x.id)).map((x) => CardArt.slab(x, { onClick: () => mine.length < 12 && offer([...mine, '#' + x.id]) })))],
       h('h3', {}, 'Your cards'),
       h('div', { class: 'grid', id: 'trade-binder' }, sortedKeys(S.me.cards, tradeFilter).filter((k) => left[k] > 0).map((k) => CardArt.el(k, { count: left[k], tag: S.me.favs[k] ? '♥' : '', onClick: () => mine.length < 12 && offer([...mine, k]) }))),
     ];
@@ -516,8 +598,8 @@ const UI = (() => {
     const el = $('overlay');
     let content = null, kind = '';
     el.classList.remove('opening');
-    if (S.shop && S.role !== 'visitor') {
-      const r = currentReveal(), a = S.shop.activity;
+    if (S.shop) {
+      const r = S.role === 'visitor' ? null : currentReveal(), a = S.shop.activity;
       if (r && r.type === 'solo' && r.owners.includes(S.me.id)) { el.dataset.kind = 'open' + r.id; return openPack(el, r); }
       if (r) { content = revealScreen(r); kind = 'reveal' + r.id; announce(r); }
       else if (a && a.status === 'active' && a.ids.includes(S.me.id)) { content = a.type === 'trade' ? tradeScreen(a) : tourneyScreen(a); kind = a.type + a.id; }
@@ -553,7 +635,7 @@ const UI = (() => {
   const schedule = () => { if (!scheduled) { scheduled = true; setTimeout(() => { scheduled = false; flush(); }, 30); } };
   function changed(keys) {
     const has = (...k) => k.some((x) => keys.includes(x));
-    if (has('money', 'xp', 'open', 'members', 'likes', 'name', 'me')) hud();
+    if (has('money', 'xp', 'open', 'members', 'likes', 'name', 'me', 'hype')) hud();
     if (has('deliveries', 'me')) nav();
     if (sheet && panels[sheet.name].deps.some((d) => keys.includes(d))) pending.sheet = true;
     if (has('reveals', 'activity') || (has('me') && !$('overlay').hidden)) pending.overlay = true;
@@ -564,10 +646,10 @@ const UI = (() => {
   function init(app) {
     App = app; S = app.S;
     for (const id of ['sheet', 'overlay', 'prompt']) $(id).addEventListener('pointerdown', () => { pressing = true; });
-    const release = () => setTimeout(() => { pressing = false; flush(); }, 80);
-    addEventListener('pointerup', release);
-    addEventListener('pointercancel', release);
+    const lift = () => setTimeout(() => { pressing = false; flush(); }, 80);
+    addEventListener('pointerup', lift);
+    addEventListener('pointercancel', lift);
   }
 
-  return { init, h, btn, toast, open, close, changed, hud, nav, chat, copy, renderOverlay, renderPrompt, isOpen: () => !!sheet };
+  return { release, panels, meter, stepper, tabs, sortedKeys, allCards, owned, sellBox, act, partner, level, renderSheet, get sheet() { return sheet; }, get app() { return App; }, init, h, btn, toast, open, close, changed, hud, nav, chat, copy, renderOverlay, renderPrompt, isOpen: () => !!sheet };
 })();

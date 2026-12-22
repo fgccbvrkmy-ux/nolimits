@@ -5,8 +5,8 @@
   "private": true,
   "scripts": {
     "start": "node --no-warnings=ExperimentalWarning server.js",
-    "test": "node --no-warnings --test --test-concurrency=1 test/multiplayer.test.js test/features.test.js",
-    "test:e2e": "node --no-warnings test/e2e.js"
+    "test": "node --no-warnings --test --test-concurrency=1 test/multiplayer.test.js test/features.test.js test/expansion.test.js",
+    "test:e2e": "node --no-warnings test/e2e.js && node --no-warnings test/e2e-new.js"
   },
   "engines": { "node": ">=22.13" }
 }

@@ -5,13 +5,18 @@ const C = require('../shared/catalog.js');
 const sim = require('./sim.js');
 const act = require('./activities.js');
 const P = require('./progress.js');
+const G = require('./goals.js');
 
 const OWNER_KEYS = ['id', 'owner', 'name', 'inviteCode', 'visitCode', 'money', 'xp', 'open', 'day', 'today', 'rep', 'expansion', 'upgrades', 'employees', 'fixtures',
-  'storage', 'deliveries', 'prices', 'display', 'challenges', 'trophies', 'log', 'likes', 'members', 'reveals', 'queue', 'activity'];
-const VISITOR_KEYS = ['id', 'name', 'visitCode', 'xp', 'open', 'expansion', 'upgrades', 'employees', 'fixtures', 'display', 'prices', 'trophies', 'likes', 'members'];
+  'storage', 'deliveries', 'prices', 'display', 'challenges', 'trophies', 'log', 'likes', 'members', 'reveals', 'queue', 'activity', 'style', 'seats', 'listed', 'hype'];
+const VISITOR_KEYS = ['id', 'name', 'visitCode', 'xp', 'open', 'expansion', 'upgrades', 'employees', 'fixtures', 'display', 'prices', 'trophies', 'likes', 'members', 'style', 'activity'];
 const r2 = (n) => Math.round(n * 100) / 100;
 
-const publicPlayer = (p) => ({ id: p.id, name: p.name, look: p.look, cards: p.cards, favs: p.favs, wins: p.wins, stats: p.stats, best: p.best, shops: p.shops });
+const publicPlayer = (p, hub) => ({
+  slabs: p.slabs, seen: p.seen, goals: G.view(hub, p), friends: p.friends.length, requests: p.requests.length,
+  // The result stays secret until the parcel is opened.
+  grading: p.grading.map((g) => ({ id: g.id, card: g.card, tier: g.tier, sentAt: g.sentAt, readyAt: g.readyAt })),
+  id: p.id, name: p.name, look: p.look, cards: p.cards, favs: p.favs, wins: p.wins, stats: p.stats, best: p.best, shops: p.shops });
 
 class Room {
   constructor(hub, shop, members) {
@@ -31,7 +36,7 @@ class Room {
   }
 
   touch(...keys) { for (const k of keys) this.dirty.add(k); this.hub.markShop(this); }
-  markPlayer(p) { this.hub.markPlayer(p); const c = this.conns.get(p.id); if (c) c.meDirty = true; }
+  markPlayer(p) { this.hub.touchPlayer(p); }
   flush() { return this.hub.flush().catch((e) => console.error('save failed', e.message)); }
 
   value(key, conn) {
@@ -40,11 +45,13 @@ class Room {
       case 'likes': return s.likes.length;
       case 'members': return s.members.map((id) => {
         const p = this.members.get(id), c = this.conns.get(id);
-        return { id, name: p.name, look: p.look, online: !!c, wins: p.wins, cards: conn.role === 'owner' ? p.cards : undefined };
+        return { id, name: p.name, look: p.look, online: !!c, wins: p.wins, cards: conn.role === 'owner' ? p.cards : undefined, slabs: conn.role === 'owner' ? p.slabs : undefined };
       });
       case 'reveals': return s.reveals.map((r) => act.revealView(this, r));
       case 'queue': return sim.queueView(this);
       case 'activity': return act.activityView(this, conn.player.id);
+      // How long the crowd keeps coming, not a moment on somebody's clock.
+      case 'hype': return Math.max(0, Math.round(((s.hype || 0) - Date.now()) / 1000));
       default: return s[key];
     }
   }
@@ -98,7 +105,7 @@ class Room {
     this.idleSince = null;
     this.lastPos = '';
     conn.meDirty = false;
-    conn.send({ t: 'entered', role, shopId: this.s.id, shop: this.snapshot(conn), me: publicPlayer(conn.player), you: { x: l.x, y: l.y } });
+    conn.send({ t: 'entered', role, shopId: this.s.id, shop: this.snapshot(conn), me: publicPlayer(conn.player, this.hub), you: { x: l.x, y: l.y } });
     this.broadcast({ t: 'peers', list: this.peers() });
     this.touch('members', 'activity');
   }
@@ -158,7 +165,7 @@ class Room {
 
   sendPositions(now) {
     const p = [...this.conns.keys()].map((id) => { const l = this.live.get(id); return [id, r2(l.x), r2(l.y), l.moving ? 1 : 0, l.face, l.animUntil > now ? l.anim : 0, l.yaw || 0, l.hold || 0]; });
-    const c = this.customers.map((x) => [x.id, r2(x.x), r2(x.y), x.moving ? 1 : 0, x.tint, x.bubble || 0, x.basket.reduce((n, i) => n + i.qty, 0), x.smell > 0 ? 1 : 0]);
+    const c = this.customers.map((x) => [x.id, r2(x.x), r2(x.y), x.moving ? 1 : 0, x.tint, x.bubble || 0, x.basket.reduce((n, i) => n + i.qty, 0), x.smell > 0 ? 1 : 0, x.kind || 'regular', x.state === 'flee' ? 1 : 0]);
     const e = Object.values(this.staff).map((x) => [x.role, r2(x.x), r2(x.y), x.moving ? 1 : 0, x.busyUntil > now ? 1 : 0]);
     const msg = JSON.stringify({ t: 'pos', p, c, e });
     if (msg === this.lastPos) return;
@@ -176,7 +183,7 @@ class Room {
       }
       this.dirty.clear();
     }
-    for (const conn of this.conns.values()) if (conn.meDirty) { conn.meDirty = false; conn.send({ t: 'me', me: publicPlayer(conn.player) }); }
+    for (const conn of this.conns.values()) if (conn.meDirty) { conn.meDirty = false; conn.send({ t: 'me', me: publicPlayer(conn.player, this.hub) }); }
   }
 
   tick(now, dt) {

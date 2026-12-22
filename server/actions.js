@@ -6,6 +6,8 @@ const { uid, fail, clean, addCard } = require('./model.js');
 const P = require('./progress.js');
 const sim = require('./sim.js');
 const act = require('./activities.js');
+const G = require('./goals.js');
+const { takeItem, giveItem, publicItem, nameOf } = require('./economy.js');
 
 const money = (room, cost) => {
   if (room.s.money < cost) fail(`Not enough money (need $${cost})`);
@@ -26,6 +28,10 @@ function ownCard(me, key) {
   if (!c || !(me.cards[key] > 0)) fail('You do not have that card');
   return c;
 }
+
+// A card from the display case goes back into a binder, graded ones in their case.
+function giveBack(p, d) { giveItem(p, d.grade ? { id: d.slab || uid(), card: d.card, grade: d.grade, subs: d.subs, cert: d.cert } : { card: d.card }); }
+const wholesale = (key) => Math.max(1, Math.floor(C.price(key) * 0.4));
 
 const owner = {
   setOpen(room, me, m) {
@@ -61,8 +67,7 @@ const owner = {
     if (!f.product) fail('Choose a product for this shelf first');
     const n = sim.restock(room, f, me.id);
     if (!n) fail(f.count >= C.SHELF_CAPACITY[room.s.upgrades.shelves] ? 'This shelf is full' : 'None left in storage. Order more.');
-    me.stats.restocked += n;
-    room.markPlayer(me);
+    G.track(room.hub, me, 'restocked', n);
     room.animate(me.id, 'work');
     P.addXp(room, 1);
   },
@@ -98,8 +103,7 @@ const owner = {
     f.product = m.product;
     f.count++;
     s.storage[m.product]--;
-    me.stats.restocked++;
-    room.markPlayer(me);
+    G.track(room.hub, me, 'restocked');
     room.animate(me.id, 'work');
     room.touch('fixtures', 'storage');
     P.bump(room, 'restock', 1, me.id);
@@ -132,8 +136,7 @@ const owner = {
     if (other && other !== me.id) fail(`${room.members.get(other).name} is serving ${c.name}`);
     l.ringAt = now + [1200, 800, 400][room.s.upgrades.register];
     const sum = sim.checkout(room, c, me.id);
-    me.stats.rung++;
-    room.markPlayer(me);
+    G.track(room.hub, me, 'rung');
     room.animate(me.id, 'work');
     room.event(`💵 ${me.name} rang up ${c.name}: +$${sum}`, 'money');
   },
@@ -146,6 +149,15 @@ const owner = {
     c.claim = { by: me.id, at: Date.now() };
     room.touch('queue');
   },
+  haggle(room, me, m) {
+    near(room, me, W.COUNTER);
+    if (!['yes', 'middle', 'no'].includes(m.answer)) fail('Invalid answer');
+    const c = sim.queued(room).find((x) => x.id === m.customer && x.haggle) || fail('That customer has left');
+    const other = sim.claimedBy(room, c);
+    if (other && other !== me.id) fail(`${room.members.get(other).name} is serving ${c.name}`);
+    sim.haggle(room, me, c, m.answer);
+  },
+  catch(room, me, m) { sim.catchThief(room, me, String(m.id)); },
   unclaim(room, me, m) {
     const c = sim.queued(room).find((x) => x.id === m.customer);
     if (c && c.claim && c.claim.by === me.id) { c.claim = null; room.touch('queue'); }
@@ -165,27 +177,36 @@ const owner = {
     room.animate(me.id, 'cheer');
   },
   list(room, me, m) {
-    const s = room.s, card = ownCard(me, m.card);
-    if (s.display.length >= C.DISPLAY_SLOTS[s.upgrades.display]) fail('The display case is full');
-    const price = int(m.price, 1, 9999, 'price');
-    addCard(me, card.key, -1);
-    s.display.push({ id: uid(), card: card.key, price, by: me.id });
-    room.markPlayer(me);
+    const s = room.s, price = int(m.price, 1, 99999, 'price');
+    // at: the glass cabinet it goes into; without one it lies in the display case at the counter.
+    const cab = m.at ? s.fixtures.find((f) => f.id === m.at && f.kind === 'vitrine') || fail('That is not there any more') : null;
+    if (s.display.filter((d) => (d.at || null) === (cab ? cab.id : null)).length >= (cab ? C.DECOR.vitrine.cards : C.DISPLAY_SLOTS[s.upgrades.display])) fail(cab ? 'This glass cabinet is full' : 'The display case is full');
+    if (!m.slab) ownCard(me, m.card);
+    const item = takeItem(me, m);
+    s.display.push({ ...item, id: uid(), ...(item.grade ? { slab: item.id } : {}), price, by: me.id, ...(cab ? { at: cab.id } : {}) });
+    G.track(room.hub, me, 'listed');
     room.touch('display');
-    room.log(`${me.name} put ${card.name} in the display case for $${price}`);
+    room.log(`${me.name} put ${nameOf(item)} in the display case for $${price}`);
+  },
+  reprice(room, me, m) {
+    const d = room.s.display.find((x) => x.id === m.id) || fail('Already gone');
+    if (sim.isReservedCard(room, d.id)) fail('A customer is buying that card');
+    d.price = int(m.price, 1, 99999, 'price');
+    room.touch('display');
   },
   unlist(room, me, m) {
     const d = room.s.display.find((x) => x.id === m.id) || fail('Already gone');
     if (sim.isReservedCard(room, d.id)) fail('A customer is buying that card');
     const back = room.members.get(d.by) || me;
-    addCard(back, d.card, 1);
+    giveBack(back, d);
     room.s.display = room.s.display.filter((x) => x !== d);
     room.markPlayer(back);
     room.touch('display');
   },
   quicksell(room, me, m) {
     const card = ownCard(me, m.card), n = int(m.n, 1, me.cards[m.card], 'amount');
-    const gain = Math.max(1, Math.floor(card.value * 0.4)) * n;
+    const gain = wholesale(card.key) * n;
+    room.hub.economy.push(card.key, -n);
     addCard(me, card.key, -n);
     room.s.money += gain;
     room.markPlayer(me);
@@ -197,7 +218,8 @@ const owner = {
     for (const [key, n] of Object.entries(me.cards)) {
       const c = C.card(key);
       if (c.rank > 1 || c.foil || me.favs[key] || n < 2) continue;
-      gain += Math.max(1, Math.floor(c.value * 0.4)) * (n - 1);
+      gain += wholesale(key) * (n - 1);
+      room.hub.economy.push(key, -(n - 1));
       count += n - 1;
       addCard(me, key, -(n - 1));
     }
@@ -230,8 +252,9 @@ const owner = {
   place(room, me, m) {
     const s = room.s, item = String(m.item);
     if (item !== 'shelf' && !has(C.DECOR, item)) fail('Unknown item');
+    if (item === 'vitrine' && s.fixtures.filter((f) => f.kind === 'vitrine').length >= C.VITRINES[s.expansion]) fail('No room for more glass cabinets. Expand the building.');
     if (item === 'shelf' && s.fixtures.filter((f) => f.type === 'shelf').length >= C.EXPANSIONS[s.expansion].shelves) fail('No room for more shelves. Expand the building.');
-    if (s.fixtures.length >= 60) fail('The shop is full');
+    if (s.fixtures.length >= 100) fail('The shop is full');
     const problem = W.canPlace(s, item, m.x, m.y);
     if (problem) fail(problem);
     money(room, item === 'shelf' ? C.SHELF_COST : C.DECOR[item].cost);
@@ -256,6 +279,13 @@ const owner = {
       if (s.fixtures.filter((x) => x.type === 'shelf').length <= 1) fail('Keep at least one shelf');
       sim.dropShelf(room, f.id);
       if (f.product) s.storage[f.product] = (s.storage[f.product] || 0) + f.count;
+    }
+    if (f.kind === 'vitrine') {
+      const inside = s.display.filter((d) => d.at === f.id);
+      if (inside.some((d) => sim.isReservedCard(room, d.id))) fail('A customer is buying a card from it');
+      for (const d of inside) { const back = room.members.get(d.by) || me; giveBack(back, d); room.markPlayer(back); }
+      s.display = s.display.filter((d) => d.at !== f.id);
+      room.touch('display');
     }
     s.fixtures = s.fixtures.filter((x) => x !== f);
     s.money += Math.floor((f.type === 'shelf' ? C.SHELF_COST : C.DECOR[f.kind].cost) / 2);
@@ -304,6 +334,23 @@ const owner = {
     room.touch('name');
   },
 
+  // Floors and wall colours: paid once, then free to switch.
+  style(room, me, m) {
+    const s = room.s;
+    if (!has(C.STYLES, m.part) || !has(C.STYLES[m.part], m.id)) fail('Unknown item');
+    const it = C.STYLES[m.part][m.id];
+    if (!s.style.owned.includes(m.id)) { money(room, it.cost); s.style.owned.push(m.id); room.log(`${me.name} bought ${it.name}`); }
+    s.style[m.part] = m.id;
+    room.touch('style');
+  },
+  // The creator decides how many people may own the shop together.
+  seats(room, me, m) {
+    if (room.s.owner !== me.id) fail('Only the shop creator can do that');
+    room.s.seats = Math.max(room.s.members.length, int(m.n, 2, C.MAX_OWNERS, 'number'));
+    room.touch('seats');
+  },
+  listShop(room, me, m) { room.s.listed = !!m.on; room.touch('listed'); room.hub.listShop(room); },
+
   async newCode(room) {
     const hub = room.hub, old = room.s.inviteCode, code = await hub.newInviteCode();
     hub.put('invite:' + old, { shop: null });
@@ -314,14 +361,17 @@ const owner = {
     room.event('New invitation code created. The old one no longer works.', 'info');
   },
   // Only the person who created the shop can remove the co-owner (for example, a wrong join).
-  async removePartner(room, me) {
+  async removePartner(room, me, m = {}) {
     if (room.s.owner !== me.id) fail('Only the shop creator can do that');
-    const otherId = room.s.members.find((id) => id !== me.id) || fail('You have no co-owner');
+    const otherId = room.s.members.find((id) => id !== me.id && (!m.id || id === m.id)) || fail('You have no co-owner');
     for (const r of [...room.s.reveals]) if (r.owners.includes(otherId)) act.advance(room, r, r.n);
     const other = room.members.get(otherId), conn = room.conns.get(otherId);
     if (conn) { conn.send({ t: 'kicked', reason: 'You were removed from this shop', home: true }); room.leave(conn); }
-    room.s.members = [me.id];
+    room.s.members = room.s.members.filter((id) => id !== otherId);
     room.members.delete(otherId);
+    // Cards they had on sale go home with them.
+    for (const d of room.s.display.filter((x) => x.by === otherId && !sim.isReservedCard(room, x.id))) { giveBack(other, d); room.s.display = room.s.display.filter((x) => x !== d); }
+    room.touch('display');
     other.shops = other.shops.filter((id) => id !== room.s.id);
     room.hub.markPlayer(other);
     room.activity = null;
@@ -340,6 +390,13 @@ const owner = {
 };
 
 const visitor = {
+  // Trading at the table with somebody from the shop you visit.
+  invite(room, me, m) { if (m.type !== 'trade') fail('Visitors cannot do that'); act.invite(room, me, m); },
+  respond: act.respond,
+  cancel: act.cancel,
+  tradeOffer: act.tradeOffer,
+  tradeReady: act.tradeReady,
+  tradeConfirm: act.tradeConfirm,
   like(room, me) {
     if (room.s.likes.includes(me.id)) fail('You already liked this shop');
     room.s.likes.push(me.id);
@@ -358,7 +415,7 @@ const visitor = {
     home.log(`${me.name} bought ${C.card(d.card).name} from ${room.s.name} for $${d.price}`);
     room.s.money += d.price;
     room.s.display = room.s.display.filter((x) => x !== d);
-    addCard(me, d.card, 1);
+    giveBack(me, d);
     room.markPlayer(me);
     room.touch('money', 'display');
     room.event(`🛍️ Visitor ${me.name} bought ${C.card(d.card).name} (+$${d.price})`, 'money');
@@ -366,7 +423,37 @@ const visitor = {
   },
 };
 
+// Things that belong to the player, not to the shop they stand in. They are paid for by (or paid into)
+// the shop you run: the one you are in, or your own first shop while you visit somebody.
+const personal = {
+  ...G.actions,
+  gradeSend: (shop, me, m, hub) => hub.economy.sendGrading(shop, me, m),
+  gradeOpen: (shop, me, m, hub) => hub.economy.openGrading(shop, me, m),
+  auction: (shop, me, m, hub) => hub.economy.createLot(shop, me, m),
+  auctionCancel: (shop, me, m, hub) => hub.economy.cancelLot(shop, me, m),
+  bid: (shop, me, m, hub) => hub.economy.bid(shop, me, m),
+  buyout: (shop, me, m, hub) => hub.economy.buyout(shop, me, m),
+  offer: (shop, me, m, hub) => hub.economy.createOffer(shop, me, m),
+  offerTake: (shop, me, m, hub) => hub.economy.takeOffer(shop, me, m),
+  offerCancel: (shop, me, m, hub) => hub.economy.cancelOffer(shop, me, m),
+  slabSell(shop, me, m, hub) {
+    const item = takeItem(me, { slab: m.slab }), gain = Math.max(1, Math.floor(C.slabPrice(item.card, item.grade) * 0.4));
+    shop.s.money += gain;
+    shop.touch('money');
+    hub.economy.push(item.card, -1);
+    hub.touchPlayer(me);
+    hub.tell(me.id, `${nameOf(item)}: +$${gain}`, 'money');
+  },
+};
+
 async function run(room, conn, msg) {
+  if (has(personal, msg.a)) {
+    const me = conn.player, shop = conn.role === 'owner' ? room : me.shops.length ? await room.hub.getRoom(me.shops[0]) : null;
+    if (!shop) fail('Create or join your own shop first, so there is money to pay with');
+    personal[msg.a](shop, me, msg, room.hub);
+    if (room.hub.economy.w.credits.length) await room.hub.economy.drain();
+    return;
+  }
   const table = conn.role === 'visitor' ? visitor : owner;
   if (!has(table, msg.a)) fail(conn.role === 'visitor' ? 'Visitors cannot do that' : 'Unknown action');
   await table[msg.a](room, conn.player, msg);

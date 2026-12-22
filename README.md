@@ -39,6 +39,14 @@ You walk through the shop and the street in front of it in first person.
 9. Some customers smell and drive the others away. Tap them, or stand close and hold 🧴 Spray.
 10. Open packs yourself: from a shelf, from the carton you carry or from storage (🎁), swipe to rip, swipe through the cards.
 
+11. Market: card prices move every two minutes and react to news and sales. Auction house (3 minutes to 8 hours), trade board for all shops, grading from 1 to 10.
+12. Goals: daily gift, three daily quests, 20 achievements, team challenges. Album rewards are in the binder.
+13. Customers differ: kids, collectors, hagglers, people in a hurry, grandmas, big spenders, streamers and shoplifters (tap those to catch them).
+14. Friends: add each other by friend code, visit with one tap, trade live with visitors. The creator can allow up to four owners.
+15. The game speaks German and English (☰ > language); it starts in the language of the browser.
+
+Collectors marked 🤖 in the auction house are run by the server. Everybody else is a real player.
+
 Phones play **sideways** (landscape): joystick bottom left, action buttons bottom right, menu top right. Held upright, the game asks you to turn the phone (you can still choose to play upright). Android turns itself if the browser allows it; on an iPhone, switch off the rotation lock.
 
 Touch: joystick to walk, drag to look around, tap things to use them.
@@ -54,3 +62,10 @@ arrow keys to walk and turn, Esc to close. The 3D view needs WebGL.
 ## Tests
     npm test                                   # two-player server tests
     NODE_PATH=$(npm root -g) npm run test:e2e  # two real browsers (needs Playwright + Chromium)
+
+
+## Tests
+
+    npm test                                            # server rules, saving, restart, old saves
+    NODE_PATH=$(npm root -g) node test/e2e.js           # two devices, original features (needs Playwright)
+    NODE_PATH=$(npm root -g) node test/e2e-new.js       # two shops, market, grading, friends, haggling

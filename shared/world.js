@@ -120,7 +120,7 @@
     const g = grid(next), from = [DOOR.x + 0.5, DOOR.y + 0.5];
     const targets = [[2, 4], [2, 2], [5, 1], [0, DELIVERY.y]];
     if (targets.some(([tx, ty]) => !pathTo(g, from[0], from[1], tx, ty))) return 'That would block the way';
-    if (next.fixtures.some((f) => f.type === 'shelf' && !approach(g, from[0], from[1], rectOf(f)))) return 'That would wall in a shelf';
+    if (next.fixtures.some((f) => (f.type === 'shelf' || f.kind === 'vitrine') && !approach(g, from[0], from[1], rectOf(f)))) return 'That would wall in a shelf or cabinet';
     return null;
   }
 
