@@ -2,7 +2,9 @@
 // The shop seen through your own eyes. World x/z are the floor tiles, y is height in metres.
 const Render = (() => {
   const EYE = 1.58, CEIL = 3.1, TAU = Math.PI * 2;
-  const SUN = (() => { const v = [0.36, 0.86, 0.34], l = Math.hypot(...v); return v.map((x) => x / l); })();
+  // Low afternoon sun from the street side, so it falls in through the windows.
+  const SUN = (() => { const v = [-0.7, 0.55, 0.3], l = Math.hypot(...v); return v.map((x) => x / l); })();
+  const cast = [];
   let cv, lay, ctx, width = 0, height = 0, dpr = 1, maxDpr = 2, fovY = 1;
   let eye = [0, EYE, 0], fwd = [0, 0, -1], right = [1, 0, 0], up = [0, 1, 0], shift = 0;
   let roomW = 10, roomH = 10, sunM = null, lampSpots = [], targets = [], marksShown = [], ok = true;
@@ -62,7 +64,7 @@ const Render = (() => {
         const y = row * 512 / 12, h = 512 / 12;
         let x = -r() * 300;
         while (x < 512) {
-          const len = 190 + r() * 200, base = ['#c49a6c', '#b98d60', '#cda577', '#b4875a', '#c19467'][Math.floor(r() * 5)];
+          const len = 190 + r() * 200, base = ['#b08a63', '#a47e58', '#b99470', '#9d7752', '#ad875f', '#c09a74'][Math.floor(r() * 6)];
           for (const off of [0, 512]) {
             g.save(); g.beginPath(); g.rect(x + off, y, len, h); g.clip();
             g.fillStyle = base; g.fillRect(x + off, y, len, h);
@@ -83,7 +85,13 @@ const Render = (() => {
         g.fillStyle = 'rgba(50,28,12,.45)'; g.fillRect(0, y, 512, 1.6);
       }
     }, true),
-    plaster: () => GL.texture('plaster', 256, 256, (g) => { g.fillStyle = '#f4f4f4'; g.fillRect(0, 0, 256, 256); noise(g, 256, 256, 2600, 0.035); }, true),
+    plaster: () => GL.texture('plaster', 256, 256, (g) => {
+      g.fillStyle = '#f2f1ee'; g.fillRect(0, 0, 256, 256); noise(g, 256, 256, 3600, 0.045);
+      // Roller marks and a few scuffs, so paint looks like paint.
+      const r = seeded(14);
+      for (let i = 0; i < 26; i++) { g.fillStyle = `rgba(${r() < 0.5 ? '0,0,0' : '255,255,255'},${0.012 + r() * 0.02})`; g.fillRect(r() * 256, 0, 8 + r() * 22, 256); }
+      for (let i = 0; i < 9; i++) { g.fillStyle = `rgba(90,80,70,${0.04 + r() * 0.05})`; g.beginPath(); g.ellipse(r() * 256, r() * 256, 4 + r() * 14, 1 + r() * 3, r() * 3, 0, TAU); g.fill(); }
+    }, true),
     ceiling: () => GL.texture('ceiling', 256, 256, (g) => {
       g.fillStyle = '#e9e8e4'; g.fillRect(0, 0, 256, 256); noise(g, 256, 256, 1800, 0.05, 9);
       g.fillStyle = '#b9b7b0'; g.fillRect(0, 0, 256, 4); g.fillRect(0, 0, 4, 256); g.fillRect(0, 126, 256, 3); g.fillRect(126, 0, 3, 256);
@@ -183,6 +191,50 @@ const Render = (() => {
       l.addColorStop(0, 'rgba(0,0,0,.45)'); l.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = l; g.fillRect(0, 0, 8, 128);
     }),
+    // White vinyl lettering on a shop window.
+    decal: (top, bottom) => GL.texture(`decal:${top}:${bottom}`, 512, 160, (g) => {
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#ffffff'; g.strokeStyle = '#ffffff';
+      g.font = font(70); g.fillText(top, 256, 62, 480);
+      g.lineWidth = 3; g.beginPath(); g.moveTo(40, 112); g.lineTo(472, 112); g.stroke();
+      g.font = font(26, 800); g.fillText(bottom, 256, 138, 440);
+    }),
+    neon: (text) => GL.texture('neon:' + text, 512, 192, (g) => {
+      g.fillStyle = '#17121f'; rounded(g, 4, 4, 504, 184, 26); g.fill();
+      g.strokeStyle = '#2d2540'; g.lineWidth = 6; rounded(g, 4, 4, 504, 184, 26); g.stroke();
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+      for (const [blur, w, c] of [[26, 12, '#ff3d8b'], [10, 8, '#ff7ab0'], [0, 3, '#fff0f6']]) {
+        g.shadowColor = '#ff3d8b'; g.shadowBlur = blur; g.strokeStyle = c; g.lineWidth = w;
+        g.font = font(104); g.strokeText(text, 256, 84, 470);
+        g.shadowColor = '#37e3ff'; g.strokeStyle = blur ? '#37e3ff' : '#e6fcff'; g.lineWidth = Math.max(2, w - 5);
+        g.beginPath(); g.moveTo(90, 156); g.lineTo(422, 156); g.stroke();
+      }
+    }),
+    clock: () => GL.texture('clock', 128, 128, (g) => {
+      g.fillStyle = '#2b2d36'; g.beginPath(); g.arc(64, 64, 62, 0, TAU); g.fill();
+      g.fillStyle = '#f7f4ea'; g.beginPath(); g.arc(64, 64, 55, 0, TAU); g.fill();
+      g.strokeStyle = '#2b2d36'; g.lineCap = 'round';
+      for (let i = 0; i < 12; i++) { const a = i / 12 * TAU; g.lineWidth = i % 3 ? 2 : 4; g.beginPath(); g.moveTo(64 + Math.sin(a) * 44, 64 - Math.cos(a) * 44); g.lineTo(64 + Math.sin(a) * 51, 64 - Math.cos(a) * 51); g.stroke(); }
+      g.lineWidth = 5; g.beginPath(); g.moveTo(64, 64); g.lineTo(64 - 20, 64 - 12); g.stroke();
+      g.lineWidth = 3; g.beginPath(); g.moveTo(64, 64); g.lineTo(64 + 26, 64 - 28); g.stroke();
+      g.strokeStyle = '#d2463b'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(64, 74); g.lineTo(64 - 4, 64 - 40); g.stroke();
+      g.fillStyle = '#2b2d36'; g.beginPath(); g.arc(64, 64, 4, 0, TAU); g.fill();
+    }),
+    cork: () => GL.texture('cork', 256, 192, (g) => {
+      g.fillStyle = '#b98a58'; g.fillRect(0, 0, 256, 192); noise(g, 256, 192, 2600, 0.16, 21);
+      const r = seeded(31);
+      [['#ffffff', 'TOURNAMENT', 'Sat 4pm'], ['#ffe28a', 'WANTED', 'rare holos'], ['#ffc2d1', 'TRADE NIGHT', 'Fri'], ['#bfe6ff', 'LOST CARD', 'please ask']].forEach(([c, a, b], i) => {
+        const x = 14 + (i % 2) * 122, y = 12 + Math.floor(i / 2) * 92, tilt = (r() - 0.5) * 0.12;
+        g.save(); g.translate(x + 52, y + 38); g.rotate(tilt);
+        g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(-48, -32, 104, 76);
+        g.fillStyle = c; g.fillRect(-52, -36, 104, 76);
+        g.fillStyle = '#1d1b2c'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = font(15); g.fillText(a, 0, -12, 92);
+        g.font = font(12, 700); g.fillText(b, 0, 6, 92);
+        for (let k = 0; k < 3; k++) g.fillRect(-36, 18 + k * 6, 72 - k * 14, 2);
+        g.fillStyle = '#d2463b'; g.beginPath(); g.arc(0, -32, 4, 0, TAU); g.fill();
+        g.restore();
+      });
+      g.strokeStyle = '#7a5433'; g.lineWidth = 10; g.strokeRect(0, 0, 256, 192);
+    }),
     rug: () => GL.texture('rug', 256, 256, (g) => {
       g.fillStyle = '#8e2f45'; g.fillRect(0, 0, 256, 256);
       for (const [i, c] of [[14, '#e8c37a'], [22, '#8e2f45'], [34, '#2e4a62'], [46, '#e8c37a'], [50, '#b5465a']]) { g.fillStyle = c; g.fillRect(i, i, 256 - i * 2, 256 - i * 2); }
@@ -274,6 +326,19 @@ const Render = (() => {
       g.quad([[-0.06, LINTEL, a], [-0.06, LINTEL, b], [-0.06, SILL, b], [-0.06, SILL, a]], '#bfe0ff18', { unlit: true });
       g.quad([[-0.055, LINTEL - 0.05, a + 0.25], [-0.055, LINTEL - 0.05, a + 0.55], [-0.055, SILL + 0.05, a + 0.12], [-0.055, SILL + 0.05, a + 0.02]], '#ffffff1e', { unlit: true });
     });
+    // Sunbeams: faint warm light hanging in the air between each window and its patch on the floor.
+    const d = SUN.map((v) => -v), wall = 0.02;
+    const beamAt = (z, y) => [wall, y, z], through = (p, t) => [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t];
+    const sheet = (p0, p1, hi) => {
+      const l = g.list(null), t0 = (p0[1] - 0.01) / -d[1], t1 = (p1[1] - 0.01) / -d[1], far = [through(p0, t0), through(p1, t1)];
+      const col = (a) => [1, 0.72, 0.36, a];
+      const vs = [[p0, hi], [p1, hi], [far[1], 0], [far[0], 0]];
+      for (const i of [0, 1, 2, 0, 2, 3]) g.vertex(l, vs[i][0], [0, 0, 0], col(vs[i][1]), 0, 0, 0, 0);
+    };
+    for (const [a, b] of windows) {
+      const y0 = SILL + 0.03, y1 = 1.66;
+      for (let i = 0; i <= 5; i++) sheet(beamAt(a + (b - a) * i / 5, y0), beamAt(a + (b - a) * i / 5, y1), 0.05);
+    }
     // Door frame and the sign you tap to open the shop.
     for (const z of [door[0], door[1]]) m.rbox(-THICK - 0.015, 0, z - 0.035, 0.03, DOORTOP, z + 0.035, 0.01, '#3c2c20', { gloss: 0.5 });
     m.rbox(-THICK - 0.015, DOORTOP, door[0] - 0.035, 0.03, DOORTOP + 0.09, door[1] + 0.035, 0.01, '#3c2c20', { gloss: 0.5 });
@@ -296,6 +361,31 @@ const Render = (() => {
         }
       }
     }
+    // Little things that make a room feel lived in.
+    hang(m, 'back', W - 3.1, W - 0.9, 1.65, 2.5, '#ffffff', { tex: T.neon('CARDS'), glow: 1 }, 0.03);
+    hang(m, 'back', 5.55, 6.35, 1.95, 2.75, '#ffffff', { tex: T.clock(), glow: 0.15 }, 0.03);
+    hang(m, 'right', 1.85, 2.95, 1.3, 2.18, '#ffffff', { tex: T.cork() }, 0.02);
+    trim(m, 'right', 1.8, 3.0, 1.26, 2.22, 0.02, '#7a5433', { gloss: 0.3 });
+    hang(m, 'left', H - (door[1] + 0.02), H - (door[0] - 0.02), 2.5, 2.7, '#ffffff', { tex: T.sign('EXIT', '#0f8a4a', '#ffffff', 256, 64), glow: 0.9 }, 0.02);
+    // Camera dome, smoke alarm, ceiling vents and a wall socket.
+    m.ball([W - 0.4, CEIL - 0.005, 0.4], 0.1, 0.075, 0.1, '#16181f', { seg: 14, ring: 8, gloss: 1.5 });
+    m.ball([W - 0.4, CEIL - 0.07, 0.4], 0.032, 0.018, 0.032, '#3a4a68', { seg: 8, ring: 5, gloss: 1.5 });
+    m.ball([W / 2, CEIL - 0.004, H / 2 + 0.9], 0.075, 0.03, 0.075, '#f4f2ec', { seg: 12, ring: 5 });
+    for (const [x, z] of lampSpots.slice(0, 4)) {
+      const gx = x + 1.7, gz = z;
+      if (gx > W - 0.5) continue;
+      m.rbox(gx - 0.3, CEIL - 0.025, gz - 0.3, gx + 0.3, CEIL, gz + 0.3, 0.008, '#dcdad3');
+      for (let i = -2; i <= 2; i++) m.rbox(gx - 0.26, CEIL - 0.035, gz + i * 0.1 - 0.015, gx + 0.26, CEIL - 0.025, gz + i * 0.1 + 0.015, 0.004, '#bdbab2');
+    }
+    trim(m, 'back', W - 0.9, W - 0.74, 0.28, 0.42, 0.014, '#f4f2ec');
+    trim(m, 'back', W - 0.9, W - 0.74, 1.2, 1.34, 0.014, '#f4f2ec');
+    // Lettering on the shop windows.
+    [['TRADING CARDS', 'BUY · SELL · TRADE'], ['BOOSTER PACKS', 'NEW SETS EVERY WEEK'], ['SINGLES & SLEEVES', 'ASK AT THE COUNTER']].forEach(([top, bottom], i) => {
+      if (i >= windows.length) return;
+      const win = windows[i];
+      const a = win[0] + 0.12, b = win[1] - 0.12;
+      g.quad([[-0.064, 1.6, a], [-0.064, 1.6, b], [-0.064, 1.6 - (b - a) * 0.31, b], [-0.064, 1.6 - (b - a) * 0.31, a]], '#ffffffe0', { tex: T.decal(top, bottom), unlit: true });
+    });
     // Shop name, lit from behind.
     trim(m, 'back', 0.6, 4.5, 2.1, 2.82, 0.05, '#1c2436', { gloss: 0.5 });
     hang(m, 'back', 0.68, 4.42, 2.16, 2.76, '#ffffff', { tex: T.sign(s.name.slice(0, 24), '#1c2436', '#ffd98a', 640, 112), glow: 0.85 }, 0.054);
@@ -544,7 +634,11 @@ const Render = (() => {
     if (W !== roomW || H !== roomH || !sunM) { roomW = W; roomH = H; setUpLight(); }
     const fixed = [], props = [];
     fixed.push(keep('shell', JSON.stringify([W, H, s.name, s.open, s.upgrades.lighting]), (m, g) => shell(m, g, s)));
-    fixed.push(keep('city', JSON.stringify([H, s.name]), (m, g) => City.build(m, g, { H, name: s.name })));
+    fixed.push(keep('city', JSON.stringify([H, s.name]), (m, g) => City.build(m, g, { H, name: s.name, part: 'rest' })));
+    // The shop front, lamps and trees also throw shadows.
+    const front = keep('front', JSON.stringify([H, s.name]), (m, g) => City.build(m, g, { H, name: s.name, part: 'casters' }));
+    fixed.push(front);
+    cast.length = 0; cast.push(fixed[0], front);
     props.push(keep('counter', String(s.upgrades.register), (m, g) => counter(m, g, s)));
     props.push(keep('display', JSON.stringify([s.upgrades.display, s.display.map((d) => [d.card, d.price])]), (m, g) => display(m, g, s)));
     if (s.storage) props.push(keep('rack', JSON.stringify(s.storage), (m, g) => rack(m, g, s)));
@@ -576,7 +670,7 @@ const Render = (() => {
     const f = SUN.map((v) => -v), r = unit(cross(f, [0, 0, 1])), u = cross(r, f);
     const axes = [r, u, f], lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
     // Reaches a little onto the pavement, so people and cars out there cast shadows too.
-    for (const x of [-5, roomW]) for (const y of [0, CEIL]) for (const z of [0, roomH]) axes.forEach((a, i) => { const d = dot(a, [x, y, z]); lo[i] = Math.min(lo[i], d); hi[i] = Math.max(hi[i], d); });
+    for (const x of [-9.2, roomW]) for (const y of [0, 4.2]) for (const z of [-1, roomH + 1]) axes.forEach((a, i) => { const d = dot(a, [x, y, z]); lo[i] = Math.min(lo[i], d); hi[i] = Math.max(hi[i], d); });
     sunM = new Float32Array(16);
     axes.forEach((a, i) => {
       const k = 2 / (hi[i] - lo[i]);
@@ -608,8 +702,11 @@ const Render = (() => {
   const looks = new Map();
   function figure(L, seed) {
     const shirt = L.shirt, skin = L.skin, hair = L.hair, pants = PANTS[seed % 6], shoes = SHOES[(seed >>> 3) % 4];
-    const style = L.hat ? 0 : (seed >>> 5) % 5, long = (seed >>> 9) % 3 === 0, glasses = (seed >>> 11) % 5 === 0;
-    const key = [shirt, skin, hair, pants, shoes, style, long, glasses, L.hat, GL.generation()].join();
+    const style = L.hat ? 0 : (seed >>> 5) % 5, glasses = (seed >>> 11) % 5 === 0;
+    // What they wear on top: 0-1 T-shirt, 2 hoodie, 3 polo, 4 zip jacket, 5 long sleeves.
+    const top = (seed >>> 15) % 6, long = top >= 4 || top === 2 || (top < 2 && (seed >>> 9) % 3 === 0);
+    const shorts = (seed >>> 18) % 5 === 0 && top !== 2, beard = (seed >>> 20) % 6 === 0 && style !== 2, iris = ['#2a1c14', '#3d6485', '#4f7040', '#6a4222'][(seed >>> 7) % 4];
+    const key = [shirt, skin, hair, pants, shoes, style, long, glasses, L.hat, top, shorts, beard, iris, GL.generation()].join();
     let f = looks.get(key);
     if (f) return f;
     if (looks.size > 80) { for (const old of looks.values()) for (const m of Object.values(old)) GL.destroy(m); looks.clear(); }
@@ -624,13 +721,40 @@ const Render = (() => {
         m.loft([[1.498, 0.012, 0.014, -0.05], [1.512, 0.052, 0.06, -0.024], [1.545, 0.085, 0.094, -0.008], [1.6, 0.105, 0.11], [1.655, 0.11, 0.118, 0.004], [1.705, 0.1, 0.11, 0.006], [1.745, 0.074, 0.083, 0.006], [1.766, 0.038, 0.043, 0.006], [1.772, 0.002, 0.002, 0.006]], skin, { seg: 18 });
         for (const k of [-1, 1]) {
           m.ball([k * 0.04, 1.642, -0.108], 0.02, 0.013, 0.01, '#f7f4ef', { seg: 8, ring: 6, gloss: 0.6 });
-          m.ball([k * 0.039, 1.641, -0.117], 0.0095, 0.0105, 0.004, '#2a1c14', { seg: 7, ring: 5, gloss: 1.2 });
+          m.ball([k * 0.039, 1.641, -0.117], 0.0095, 0.0105, 0.004, iris, { seg: 7, ring: 5, gloss: 1.2 });
+          m.ball([k * 0.039, 1.641, -0.1195], 0.0048, 0.0052, 0.002, '#120c08', { seg: 6, ring: 4 });
+          m.ball([k * 0.0415, 1.6455, -0.1208], 0.0021, 0.0021, 0.0012, '#ffffff', { seg: 5, ring: 4, gloss: 1.5 });
           m.obox([k * 0.043, 1.668, -0.114], [1, k * 0.08, 0], [-k * 0.08, 1, 0], [0, 0, 1], 0.042, 0.008, 0.012, 0.003, darker(hair, 0.75));
           m.ball([k * 0.111, 1.632, 0.008], 0.014, 0.03, 0.022, skin, { seg: 8, ring: 6 });
           if (glasses) {
             for (const [a, b] of [[[-0.026, 0.02], [0.026, 0.02]], [[-0.026, -0.018], [0.026, -0.018]], [[-0.026, 0.02], [-0.026, -0.018]], [[0.026, 0.02], [0.026, -0.018]]]) m.rod([k * 0.042 + a[0], 1.642 + a[1], -0.128], [k * 0.042 + b[0], 1.642 + b[1], -0.128], 0.0035, 0.0035, '#1c1d24', { seg: 5 });
             m.rod([k * 0.068, 1.657, -0.128], [k * 0.115, 1.648, 0.0], 0.0035, 0.0035, '#1c1d24', { seg: 5 });
           }
+        }
+        if (top === 2) {
+          // Hoodie: hood bunched at the neck, a pouch pocket and two strings.
+          m.loft([[1.402, 0.07, 0.04, 0.075], [1.447, 0.1, 0.06, 0.082], [1.495, 0.095, 0.055, 0.075], [1.518, 0.06, 0.035, 0.065]], darker(shirt, 0.92));
+          m.rbox(-0.095, 1.02, -0.122, 0.095, 1.125, -0.088, 0.014, darker(shirt, 0.9));
+          for (const k of [-1, 1]) m.rod([k * 0.034, 1.44, -0.088], [k * 0.04, 1.27, -0.122], 0.0038, 0.0038, '#f1ede2', { seg: 5 });
+        } else if (top === 3) {
+          // Polo: a collar and a short row of buttons.
+          m.loft([[1.452, 0.072, 0.07], [1.478, 0.082, 0.08]], darker(shirt, 1.15));
+          m.rbox(-0.011, 1.31, -0.124, 0.011, 1.462, -0.113, 0.003, darker(shirt, 0.86));
+          for (const y of [1.43, 1.385, 1.34]) m.ball([0, y, -0.1255], 0.0075, 0.0075, 0.004, '#efe9dc', { seg: 6, ring: 4, gloss: 0.8 });
+        } else if (top === 4) {
+          // Zip jacket: a tee underneath, a high collar, the zip and two pockets.
+          m.loft([[1.45, 0.071, 0.069], [1.5, 0.083, 0.082]], darker(shirt, 0.82));
+          m.rbox(-0.0035, 0.99, -0.122, 0.0035, 1.46, -0.1, 0.002, '#cfd3da', { gloss: 0.9 });
+          m.quad([[-0.05, 1.462, -0.125], [0.05, 1.462, -0.125], [0.01, 1.36, -0.13], [-0.01, 1.36, -0.13]], '#ece8de', { n: [0, 0, -1] });
+          for (const k of [-1, 1]) m.rbox(k * 0.075 - 0.028, 1.03, -0.118, k * 0.075 + 0.028, 1.1, -0.092, 0.008, darker(shirt, 0.88));
+        }
+        // A belt and its buckle.
+        m.rbox(-0.018, 0.972, -0.1, 0.018, 1.0, -0.094, 0.004, '#c9ccd3', { gloss: 1 });
+        if (beard) {
+          const f = darker(hair, 0.9);
+          // A beard that follows the jaw from ear to ear, with a moustache above the mouth.
+          m.loft([[1.502, 0.046, 0.054, -0.028], [1.525, 0.075, 0.084, -0.017], [1.556, 0.097, 0.105, -0.006]], f, { seg: 18 });
+          m.obox([0, 1.584, -0.107], [1, 0, 0], [0, 1, 0], [0, 0, 1], 0.06, 0.012, 0.012, 0.004, f);
         }
         m.ball([0, 1.612, -0.114], 0.015, 0.027, 0.019, darker(skin, 0.95), { seg: 8, ring: 6 });
         m.ball([0, 1.568, -0.101], 0.027, 0.0065, 0.01, '#a4544e', { seg: 9, ring: 5, gloss: 0.5 });
@@ -658,9 +782,15 @@ const Render = (() => {
         m.ball([0, -0.298, 0], 0.022, 0.05, 0.034, skin, { seg: 10, ring: 8 });
         m.rod([0, -0.272, -0.022], [0, -0.31, -0.045], 0.011, 0.009, skin, { seg: 6 });
       }),
-      thigh: make((m) => limb(m, [[-0.455, 0.008], [-0.43, 0.052], [-0.3, 0.063], [-0.12, 0.078], [-0.01, 0.075], [0.045, 0.05], [0.06, 0.004]], pants)),
+      thigh: make((m) => {
+        if (!shorts) return limb(m, [[-0.455, 0.008], [-0.43, 0.052], [-0.3, 0.063], [-0.12, 0.078], [-0.01, 0.075], [0.045, 0.05], [0.06, 0.004]], pants);
+        limb(m, [[-0.215, 0.082], [-0.12, 0.078], [-0.01, 0.075], [0.045, 0.05], [0.06, 0.004]], pants);
+        limb(m, [[-0.22, 0.086], [-0.2, 0.084]], darker(pants, 0.8));
+        limb(m, [[-0.455, 0.008], [-0.43, 0.052], [-0.3, 0.063], [-0.205, 0.066]], skin);
+      }),
       shin: make((m) => {
-        limb(m, [[-0.43, 0.047], [-0.3, 0.047], [-0.13, 0.058], [-0.01, 0.054], [0.04, 0.038], [0.055, 0.004]], pants);
+        if (shorts) { limb(m, [[-0.43, 0.047], [-0.3, 0.047], [-0.13, 0.058], [-0.01, 0.054], [0.04, 0.038], [0.055, 0.004]], skin); limb(m, [[-0.435, 0.0485], [-0.35, 0.0495]], '#f0f0f0'); }
+        else limb(m, [[-0.43, 0.047], [-0.3, 0.047], [-0.13, 0.058], [-0.01, 0.054], [0.04, 0.038], [0.055, 0.004]], pants);
         m.rbox(-0.056, -0.49, -0.15, 0.056, -0.463, 0.068, 0.013, darker(shoes, shoes === '#eeeeee' ? 0.86 : 0.6));
         m.rbox(-0.054, -0.47, -0.08, 0.054, -0.405, 0.064, 0.026, shoes, { gloss: 0.5 });
         m.ball([0, -0.458, -0.08], 0.053, 0.034, 0.074, shoes, { gloss: 0.5 });
@@ -678,7 +808,9 @@ const Render = (() => {
     const step = moving ? Math.sin(p) : 0, cheer = a.anim === 'cheer', working = a.anim === 'work' || a.anim === 1;
     const lift = cheer ? Math.abs(Math.sin(t * 9)) * 0.09 : moving ? Math.abs(Math.cos(p)) * 0.028 : Math.sin(t * 1.7 + (a.phase || 0)) * 0.003;
     const height = 0.95 + (seed % 9) * 0.011;
-    const root = M.mul(M.stand(a.x, lift, a.y, a.yaw), new Float32Array([height, 0, 0, 0, 0, height, 0, 0, 0, 0, height, 0, 0, 0, 0, 1]));
+    // Some people are slimmer and some are broader.
+    const girth = height * (0.92 + ((seed >>> 13) % 6) * 0.04);
+    const root = M.mul(M.stand(a.x, lift, a.y, a.yaw), new Float32Array([girth, 0, 0, 0, 0, height, 0, 0, 0, 0, girth, 0, 0, 0, 0, 1]));
     out.push([f.body, root]);
     for (const k of [-1, 1]) {
       let arm = -k * step * 0.42, bend = 0.18 + (moving ? 0.12 : 0), out2 = 0.07;
@@ -908,6 +1040,7 @@ const Render = (() => {
     if (v.ghost) ghost = keep('ghost', JSON.stringify(v.ghost), (m, g) => { for (const c of v.ghost) flat(g, c.x + 0.06, c.y + 0.06, c.x + 0.94, c.y + 0.94, 0.025, c.ok ? '#4fd18baa' : '#ff6b7acc', { unlit: true }); });
 
     if (GL.beginShadow(sunM)) {
+      for (const e of cast) GL.cast(e.solid);
       for (const e of props) GL.cast(e.solid);
       for (const [mesh, model] of people) GL.cast(mesh, model);
     }

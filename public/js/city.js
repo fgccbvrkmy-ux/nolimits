@@ -132,7 +132,10 @@ const City = (() => {
     m.rod([front + (facing === 'px' ? 0.04 : -0.04), 0, z1 - 0.08], [front + (facing === 'px' ? 0.04 : -0.04), h, z1 - 0.08], 0.035, 0.035, '#5a616c', { seg: 6, caps: false });
   }
 
-  function build(m, g, { H, name }) {
+  // part: 'rest' is the street itself; 'casters' is what throws a shadow onto it (the shop front, lamps and trees).
+  function build(m, g, { H, name, part }) {
+    const real = [m, g], junk = [new GL.Mesh(), new GL.Mesh()];
+    [m, g] = part === 'casters' ? junk : real;
     const z0 = -36, z1 = H + 36, len = z1 - z0;
     const ground = (a, b, y, tex, tile, colour = '#ffffff') => flat(m, a, z0, b, z1, y, colour, { tex, uvs: [[0, 0], [(b - a) / tile, 0], [(b - a) / tile, len / tile], [0, len / tile]] });
     ground(-2.8, -0.12, 0, T.paving(), 2.4);
@@ -156,6 +159,7 @@ const City = (() => {
     m.rbox(-0.26, 6.4, -0.12, 0.2, 6.6, H + 0.12, 0.03, '#ece5d6');
 
     // The shop front: a sign, a striped awning and a board on the pavement.
+    [m, g] = part === 'rest' ? junk : real;
     const signZ = Math.min(9.6, H - 0.2);
     m.box(-0.19, 2.86, 3.4, -0.12, 3.42, signZ, '#1c2436', { faces: { nx: T.name(name.slice(0, 24)) }, glow: 0.35 });
     const slope = [0.93, 0.368, 0], over = [-0.368, 0.93, 0], end = H - 0.15;
@@ -166,6 +170,7 @@ const City = (() => {
     lampPost(m, -2.45, -4.03); lampPost(m, -2.45, H + 3.57); lampPost(m, -8.83, 2); lampPost(m, -8.83, H - 1);
     [[-2.35, -1.5], [-2.35, H + 1.25], [-10.35, -5.05], [-10.35, 5.45], [-10.35, H + 4.25]].forEach(([x, z], n) => tree(m, x, z, 7 + n * 13));
     // Bin, bench, planters.
+    [m, g] = part === 'casters' ? junk : real;
     m.loft([[0, 0.17, 0.17], [0.7, 0.2, 0.2], [0.74, 0.22, 0.22], [0.8, 0.2, 0.2], [0.81, 0.02, 0.02]], '#3d6b52', { x: -2.35, z: 8.95, seg: 12, gloss: 0.4 });
     for (let k = 0; k < 3; k++) m.rbox(-10.85 + k * 0.14, 0.42, 8.25, -10.73 + k * 0.14, 0.47, 9.85, 0.012, '#a5774c', { gloss: 0.3 });
     for (let k = 0; k < 2; k++) m.rbox(-10.93, 0.6 + k * 0.17, 8.25, -10.88, 0.73 + k * 0.17, 9.85, 0.012, '#a5774c', { gloss: 0.3 });

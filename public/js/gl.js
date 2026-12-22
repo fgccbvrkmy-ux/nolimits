@@ -33,9 +33,15 @@ const GL = (() => {
       vec3 q = sp.xyz / sp.w * 0.5 + 0.5;
       if (q.x <= 0.0 || q.x >= 1.0 || q.y <= 0.0 || q.y >= 1.0 || q.z >= 1.0) return 1.0;
       float s = 0.0;
-      for (int x = 0; x <= 1; x++) for (int y = 0; y <= 1; y++)
-        s += step(q.z - 0.0022, texture2D(shadowMap, q.xy + (vec2(float(x), float(y)) - 0.5) * texel * 2.4).r);
-      return s / 4.0;
+      // Nine taps with soft edges: the light patches on the floor have no stair-steps.
+      for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++)
+        s += step(q.z - 0.0022, texture2D(shadowMap, q.xy + vec2(float(x), float(y)) * texel * 1.7).r);
+      return s / 9.0;
+    }
+    // Filmic curve: highlights roll off instead of clipping.
+    vec3 filmic(vec3 x) {
+      x *= 0.92;
+      return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     }
     void main() {
       vec4 t = texture2D(tex, vuv);
@@ -48,13 +54,18 @@ const GL = (() => {
         // Anything beyond the shop walls is out in the daylight.
         bool outdoors = wp.x < -0.03 || wp.z < -0.03 || wp.z > room.z + 0.03 || wp.y > room.y + 0.03;
         vec3 light; float spec = 0.0;
+        float lift = n.y * 0.5 + 0.5;
         if (outdoors) {
-          light = mix(vec3(0.40, 0.40, 0.44), vec3(0.62, 0.70, 0.86), n.y * 0.5 + 0.5);
-          light += vec3(1.0, 0.91, 0.74) * max(dot(n, sunDir), 0.0) * sun * 0.85 + vec3(0.16, 0.13, 0.10) * max(n.x, 0.0);
+          light = mix(vec3(0.34, 0.33, 0.33), vec3(0.56, 0.66, 0.88), lift);
+          // Warm light thrown back up from the sunlit pavement.
+          light += vec3(0.30, 0.26, 0.20) * (1.0 - lift) * 0.9;
+          light += vec3(1.0, 0.88, 0.67) * max(dot(n, sunDir), 0.0) * sun * 1.3;
           spec = pow(max(dot(n, normalize(sunDir + v)), 0.0), 40.0) * sun * 0.7;
         } else {
-          light = mix(vec3(0.25, 0.21, 0.20), vec3(0.40, 0.43, 0.50), n.y * 0.5 + 0.5);
-          light += vec3(1.0, 0.92, 0.80) * max(dot(n, sunDir), 0.0) * sun * 0.55;
+          light = mix(vec3(0.27, 0.235, 0.22), vec3(0.42, 0.45, 0.52), lift);
+          // The sun comes in through the windows only; where it does it is strong and warm.
+          float patch = max(dot(n, sunDir), 0.0) * sun * step(0.5, shadows);
+          light += vec3(1.0, 0.84, 0.6) * patch * 1.9;
           for (int i = 0; i < 6; i++) {
             vec3 L = lamps[i] - wp;
             float att = power / (1.0 + dot(L, L) * 0.42);
@@ -62,16 +73,26 @@ const GL = (() => {
             light += vec3(1.0, 0.89, 0.70) * max(dot(n, L), 0.0) * att;
             spec += pow(max(dot(n, normalize(L + v)), 0.0), 40.0) * att;
           }
+          spec += pow(max(dot(n, normalize(sunDir + v)), 0.0), 36.0) * sun * step(0.5, shadows) * 0.9;
+          // Ambient occlusion: surfaces close to a wall, the ceiling or the floor and facing across it get less light.
+          float dx = min(wp.x, room.x - wp.x), dz = min(wp.z, room.z - wp.z), dy = min(wp.y, room.y - wp.y);
+          float occ = (1.0 - smoothstep(0.0, 0.85, dx)) * (1.0 - abs(n.x))
+                    + (1.0 - smoothstep(0.0, 0.85, dz)) * (1.0 - abs(n.z))
+                    + (1.0 - smoothstep(0.0, 0.7, dy)) * (1.0 - abs(n.y)) * 0.8;
+          light *= 1.0 - 0.36 * clamp(occ, 0.0, 1.0);
         }
         // Corners near the floor get less light.
-        light *= mix(0.68, 1.0, clamp(wp.y * 2.0 + max(n.y, 0.0), 0.0, 1.0));
+        light *= mix(0.74, 1.0, clamp(wp.y * 2.0 + max(n.y, 0.0), 0.0, 1.0));
         float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.12 * vm.x;
         o = col.rgb * light + vec3(spec * vm.x * (0.35 + 0.65 * sun)) + vec3(rim);
         o = mix(o, col.rgb * 1.15, vm.y);
         // A little summer haze down the street.
         if (outdoors) o = mix(o, haze, clamp((distance(eye, wp) - 14.0) / 46.0, 0.0, 0.55));
       }
-      o = o * (1.0 + o * 0.22) / (1.0 + o * 0.48) * 1.12;
+      o = filmic(o);
+      // Slightly cooler shadows and warmer lights.
+      float lum = dot(o, vec3(0.3, 0.59, 0.11));
+      o *= mix(vec3(0.97, 0.99, 1.04), vec3(1.04, 1.01, 0.96), lum);
       gl_FragColor = vec4(sqrt(clamp(o, 0.0, 1.0)), col.a);
     }`;
   const SVS = `attribute vec3 p; uniform mat4 sunM; uniform mat4 model; void main() { gl_Position = sunM * model * vec4(p, 1.0); }`;

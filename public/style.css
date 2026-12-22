@@ -3,7 +3,7 @@
 [hidden] { display: none !important; }
 html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font: 15px/1.35 ui-rounded, "Nunito", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overscroll-behavior: none; -webkit-user-select: none; user-select: none; }
 #world { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
-#labels { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; display: block; }
+#labels { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; display: block; background: radial-gradient(ellipse at 50% 46%, rgba(10, 14, 30, 0) 52%, rgba(10, 14, 30, 0.26) 100%); }
 button { font: inherit; font-weight: 800; color: var(--ink); background: var(--panel2); border: 0; border-bottom: 3px solid #0006; border-radius: 12px; padding: 9px 13px; min-height: 42px; cursor: pointer; touch-action: manipulation; }
 button:active { transform: translateY(1px); border-bottom-width: 2px; }
 button:disabled { opacity: .42; cursor: default; }
